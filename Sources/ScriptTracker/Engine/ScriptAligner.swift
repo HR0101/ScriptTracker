@@ -6,6 +6,7 @@ public final class ScriptAligner {
     public private(set) var currentSentenceIndex: Int = 0
 
     private var phoneticChars: [Character] = []
+    private var phoneticScalars: ContiguousArray<UInt32> = []
     private var phoneticBigrams: [UInt64] = []
     private var charToTokenIndex: [Int] = []
     private var tokenStartCharOffset: [Int] = []
@@ -300,6 +301,7 @@ public final class ScriptAligner {
 
     private func rebuildIndex() {
         phoneticChars.removeAll(keepingCapacity: true)
+        phoneticScalars.removeAll(keepingCapacity: true)
         charToTokenIndex.removeAll(keepingCapacity: true)
         tokenStartCharOffset = Array(repeating: 0, count: script.tokens.count)
         tokenEndCharOffset = Array(repeating: 0, count: script.tokens.count)
@@ -311,16 +313,17 @@ public final class ScriptAligner {
             let chars = Array(token.phonetic)
             for ch in chars {
                 phoneticChars.append(ch)
+                phoneticScalars.append(ch.unicodeScalars.first?.value ?? 0)
                 charToTokenIndex.append(index)
             }
             tokenEndCharOffset[index] = max(start, phoneticChars.count - 1)
         }
 
         phoneticBigrams.removeAll(keepingCapacity: true)
-        if phoneticChars.count >= 2 {
-            phoneticBigrams.reserveCapacity(phoneticChars.count - 1)
-            for i in 0..<(phoneticChars.count - 1) {
-                phoneticBigrams.append(bigramKey(phoneticChars[i], phoneticChars[i + 1]))
+        if phoneticScalars.count >= 2 {
+            phoneticBigrams.reserveCapacity(phoneticScalars.count - 1)
+            for i in 0..<(phoneticScalars.count - 1) {
+                phoneticBigrams.append((UInt64(phoneticScalars[i]) << 32) | UInt64(phoneticScalars[i + 1]))
             }
         }
     }
@@ -378,136 +381,271 @@ public final class ScriptAligner {
         let qLen = query.count
         guard qLen >= 2, searchEnd > searchStart else { return (nil, nil) }
 
-        let queryBigrams = buildBigrams(query)
-        let queryBigramSet = Set(queryBigrams.keys)
-        let queryTotal = queryBigrams.values.reduce(0, +)
+        let queryScalars = ContiguousArray(query.map { $0.unicodeScalars.first?.value ?? 0 })
+        let (hashKeys, hashIdx, hashMask, queryCounts, queryTotal) = buildFastBigramTable(queryScalars)
         let windowLen = min(qLen, searchEnd - searchStart)
-        guard windowLen >= 2, queryTotal > 0 else { return (nil, nil) }
+        let candBigrams = windowLen - 1
+        guard windowLen >= 2, candBigrams > 0, queryTotal > 0 else { return (nil, nil) }
 
+        var lcsPrev = [Int](repeating: 0, count: windowLen + 1)
+        var lcsCurr = [Int](repeating: 0, count: windowLen + 1)
         let maxStart = searchEnd - windowLen
         let span = searchEnd - searchStart
-        let step = span > 2000 ? 6 : (span > 400 ? 3 : 1)
+
+        let wDice = isFinal ? 0.50 : 0.54
+        let wLCS = isFinal ? 0.32 : 0.36
+        let wTail = isFinal ? 0.18 : 0.10
+        let diceDenom = Double(queryTotal + candBigrams)
+
+        // Small local windows: exact scan with O(1) sliding Dice
+        // Large global windows: O(1) sliding Dice across all positions, then exact LCS on top buckets
+        var windowCounts = [Int](repeating: 0, count: queryCounts.count)
+        var intersection = 0
+
+        let isLargeScan = span > 400
+        let bucketSize = 8
+        let maxBuckets = 32
+        var topBuckets: [(pos: Int, bucket: Int, dice: Double, tail: Double, approx: Double)] = []
+        var minBucketApprox: Double = -1
+        var minBucketIdx: Int = 0
+        if isLargeScan {
+            topBuckets.reserveCapacity(maxBuckets + 1)
+        }
 
         var best: WindowCandidate?
         var secondBest: WindowCandidate?
 
-        var pos = searchStart
-        while pos <= maxStart {
-            let upperBoundHits = fastBigramSetHits(querySet: queryBigramSet, start: pos, length: windowLen)
-            if Double(2 * upperBoundHits) / Double(queryTotal + windowLen - 1) < 0.22 {
-                pos += step
-                continue
-            }
-            let dice = diceSimilarityFast(queryBigrams: queryBigrams, queryTotal: queryTotal, start: pos, length: windowLen)
-            if dice < 0.22 {
-                pos += step
-                continue
-            }
-            if !applyForwardBias, let currentBest = best, let currentSecond = secondBest,
-               (dice * 0.50 + 0.50) <= min(currentBest.rawScore, currentSecond.rawScore) {
-                pos += step
-                continue
-            }
-            let slice = Array(phoneticChars[pos..<(pos + windowLen)])
-            let contiguous = longestCommonSubstringRatio(query: query, candidate: slice)
-            let tailBonus = tailOverlapScore(query: query, candidate: slice)
+        phoneticBigrams.withUnsafeBufferPointer { bPtr in
+            hashKeys.withUnsafeBufferPointer { hkPtr in
+                hashIdx.withUnsafeBufferPointer { hiPtr in
+                    queryCounts.withUnsafeBufferPointer { qcPtr in
+                        windowCounts.withUnsafeMutableBufferPointer { wcPtr in
+                            for i in searchStart..<(searchStart + candBigrams) {
+                                let key = bPtr[i]
+                                var slot = Int((key &* 0x9E3779B97F4A7C15) >> 57) & hashMask
+                                var idx = -1
+                                while true {
+                                    let k = hkPtr[slot]
+                                    if k == key { idx = hiPtr[slot]; break }
+                                    if k == 0 { break }
+                                    slot = (slot + 1) & hashMask
+                                }
+                                if idx >= 0 {
+                                    if wcPtr[idx] < qcPtr[idx] { intersection += 1 }
+                                    wcPtr[idx] += 1
+                                }
+                            }
 
-            let rawScore: Double = isFinal
-                ? min(1.0, dice * 0.50 + contiguous * 0.32 + tailBonus * 0.18)
-                : min(1.0, dice * 0.54 + contiguous * 0.36 + tailBonus * 0.10)
+                            for pos in searchStart...maxStart {
+                                if pos > searchStart {
+                                    let outKey = bPtr[pos - 1]
+                                    var oSlot = Int((outKey &* 0x9E3779B97F4A7C15) >> 57) & hashMask
+                                    var outIdx = -1
+                                    while true {
+                                        let k = hkPtr[oSlot]
+                                        if k == outKey { outIdx = hiPtr[oSlot]; break }
+                                        if k == 0 { break }
+                                        oSlot = (oSlot + 1) & hashMask
+                                    }
+                                    if outIdx >= 0 {
+                                        wcPtr[outIdx] -= 1
+                                        if wcPtr[outIdx] < qcPtr[outIdx] { intersection -= 1 }
+                                    }
 
-            let endOffset = pos + windowLen - 1
-            var biased = rawScore
-            if applyForwardBias {
-                let delta = endOffset - anchorCharPos
-                if delta >= 0 && delta <= 45 {
-                    biased += 0.08 * (1.0 - Double(delta) / 45.0)
-                } else if delta < 0 {
-                    biased -= min(0.12, 0.05 + Double(-delta) / 200.0)
-                } else {
-                    biased -= min(0.14, Double(delta - 45) / 400.0)
-                }
-            }
+                                    let inKey = bPtr[pos + candBigrams - 1]
+                                    var iSlot = Int((inKey &* 0x9E3779B97F4A7C15) >> 57) & hashMask
+                                    var inIdx = -1
+                                    while true {
+                                        let k = hkPtr[iSlot]
+                                        if k == inKey { inIdx = hiPtr[iSlot]; break }
+                                        if k == 0 { break }
+                                        iSlot = (iSlot + 1) & hashMask
+                                    }
+                                    if inIdx >= 0 {
+                                        if wcPtr[inIdx] < qcPtr[inIdx] { intersection += 1 }
+                                        wcPtr[inIdx] += 1
+                                    }
+                                }
 
-            let candidate = WindowCandidate(
-                startCharOffset: pos,
-                endCharOffset: endOffset,
-                rawScore: rawScore,
-                biasedScore: biased
-            )
+                                let dice = Double(2 * intersection) / diceDenom
+                                if dice < 0.22 { continue }
 
-            if best == nil || candidate.biasedScore > best!.biasedScore {
-                if let prevBest = best, abs(prevBest.endCharOffset - candidate.endCharOffset) > windowLen {
-                    if secondBest == nil || prevBest.rawScore > secondBest!.rawScore {
-                        secondBest = prevBest
-                    }
-                }
-                best = candidate
-            } else if let currentBest = best,
-                      abs(currentBest.endCharOffset - candidate.endCharOffset) > windowLen {
-                if secondBest == nil || candidate.rawScore > secondBest!.rawScore {
-                    secondBest = candidate
-                }
-            }
+                                if isLargeScan {
+                                    if topBuckets.count >= maxBuckets && (dice * wDice + wTail) <= minBucketApprox {
+                                        continue
+                                    }
+                                    let tailBonus = tailOverlapScore(query: queryScalars, candidateStart: pos, candidateLen: windowLen)
+                                    let approx = dice * wDice + tailBonus * wTail
+                                    let bucket = pos / bucketSize
+                                    if let last = topBuckets.last, last.bucket == bucket {
+                                        if approx > last.approx {
+                                            topBuckets[topBuckets.count - 1] = (pos, bucket, dice, tailBonus, approx)
+                                            if minBucketIdx == topBuckets.count - 1 {
+                                                minBucketIdx = topBuckets.indices.min(by: { topBuckets[$0].approx < topBuckets[$1].approx }) ?? 0
+                                                minBucketApprox = topBuckets[minBucketIdx].approx
+                                            }
+                                        }
+                                    } else if topBuckets.count < maxBuckets {
+                                        topBuckets.append((pos, bucket, dice, tailBonus, approx))
+                                        if topBuckets.count == maxBuckets {
+                                            minBucketIdx = topBuckets.indices.min(by: { topBuckets[$0].approx < topBuckets[$1].approx }) ?? 0
+                                            minBucketApprox = topBuckets[minBucketIdx].approx
+                                        }
+                                    } else if approx > minBucketApprox {
+                                        topBuckets[minBucketIdx] = (pos, bucket, dice, tailBonus, approx)
+                                        minBucketIdx = topBuckets.indices.min(by: { topBuckets[$0].approx < topBuckets[$1].approx }) ?? 0
+                                        minBucketApprox = topBuckets[minBucketIdx].approx
+                                    }
+                                    continue
+                                }
 
-            pos += step
-        }
+                                let tailBonus = tailOverlapScore(query: queryScalars, candidateStart: pos, candidateLen: windowLen)
+                                let approx = dice * wDice + tailBonus * wTail
 
-        if step > 1, let coarseBest = best {
-            let refineStart = max(searchStart, coarseBest.startCharOffset - step)
-            let refineEnd = min(maxStart, coarseBest.startCharOffset + step)
-            if refineStart <= refineEnd {
-                for rPos in refineStart...refineEnd {
-                    let dice = diceSimilarityFast(queryBigrams: queryBigrams, queryTotal: queryTotal, start: rPos, length: windowLen)
-                    let slice = Array(phoneticChars[rPos..<(rPos + windowLen)])
-                    let contiguous = longestCommonSubstringRatio(query: query, candidate: slice)
-                    let tailBonus = tailOverlapScore(query: query, candidate: slice)
-                    let rawScore: Double = isFinal
-                        ? min(1.0, dice * 0.50 + contiguous * 0.32 + tailBonus * 0.18)
-                        : min(1.0, dice * 0.54 + contiguous * 0.36 + tailBonus * 0.10)
-                    let endOffset = rPos + windowLen - 1
-                    var biased = rawScore
-                    if applyForwardBias {
-                        let delta = endOffset - anchorCharPos
-                        if delta >= 0 && delta <= 45 {
-                            biased += 0.08 * (1.0 - Double(delta) / 45.0)
-                        } else if delta < 0 {
-                            biased -= min(0.12, 0.05 + Double(-delta) / 200.0)
-                        } else {
-                            biased -= min(0.14, Double(delta - 45) / 400.0)
+                                let maxPossibleRaw = min(1.0, approx + wLCS)
+                                if !applyForwardBias, let currentBest = best, let currentSecond = secondBest,
+                                   maxPossibleRaw <= min(currentBest.rawScore, currentSecond.rawScore) {
+                                    continue
+                                }
+
+                                let contiguous = longestCommonSubstringRatio(
+                                    query: queryScalars,
+                                    candidateStart: pos,
+                                    candidateLen: windowLen,
+                                    prev: &lcsPrev,
+                                    curr: &lcsCurr
+                                )
+                                let rawScore = min(1.0, approx + contiguous * wLCS)
+                                let candidate = makeCandidate(
+                                    pos: pos,
+                                    windowLen: windowLen,
+                                    rawScore: rawScore,
+                                    anchorCharPos: anchorCharPos,
+                                    applyForwardBias: applyForwardBias
+                                )
+                                updateBestPair(candidate: candidate, windowLen: windowLen, best: &best, secondBest: &secondBest)
+                            }
                         }
                     }
-                    let refined = WindowCandidate(
-                        startCharOffset: rPos,
-                        endCharOffset: endOffset,
-                        rawScore: rawScore,
-                        biasedScore: biased
-                    )
-                    if refined.biasedScore > best!.biasedScore {
-                        best = refined
-                    }
                 }
+            }
+        }
+
+        if isLargeScan {
+            topBuckets.sort { $0.approx > $1.approx }
+            for entry in topBuckets {
+                let maxPossibleRaw = min(1.0, entry.approx + wLCS)
+                if !applyForwardBias, let currentBest = best, let currentSecond = secondBest,
+                   maxPossibleRaw <= min(currentBest.rawScore, currentSecond.rawScore) {
+                    continue
+                }
+                let contiguous = longestCommonSubstringRatio(
+                    query: queryScalars,
+                    candidateStart: entry.pos,
+                    candidateLen: windowLen,
+                    prev: &lcsPrev,
+                    curr: &lcsCurr
+                )
+                let rawScore = min(1.0, entry.approx + contiguous * wLCS)
+                let candidate = makeCandidate(
+                    pos: entry.pos,
+                    windowLen: windowLen,
+                    rawScore: rawScore,
+                    anchorCharPos: anchorCharPos,
+                    applyForwardBias: applyForwardBias
+                )
+                updateBestPair(candidate: candidate, windowLen: windowLen, best: &best, secondBest: &secondBest)
             }
         }
 
         return (best, secondBest)
     }
 
-    @inline(__always)
-    private func bigramKey(_ a: Character, _ b: Character) -> UInt64 {
-        let va = UInt64(a.unicodeScalars.first?.value ?? 0)
-        let vb = UInt64(b.unicodeScalars.first?.value ?? 0)
-        return (va << 32) | vb
+    private func makeCandidate(
+        pos: Int,
+        windowLen: Int,
+        rawScore: Double,
+        anchorCharPos: Int,
+        applyForwardBias: Bool
+    ) -> WindowCandidate {
+        let endOffset = pos + windowLen - 1
+        var biased = rawScore
+        if applyForwardBias {
+            let delta = endOffset - anchorCharPos
+            if delta >= 0 && delta <= 45 {
+                biased += 0.08 * (1.0 - Double(delta) / 45.0)
+            } else if delta < 0 {
+                biased -= min(0.12, 0.05 + Double(-delta) / 200.0)
+            } else {
+                biased -= min(0.14, Double(delta - 45) / 400.0)
+            }
+        }
+        return WindowCandidate(
+            startCharOffset: pos,
+            endCharOffset: endOffset,
+            rawScore: rawScore,
+            biasedScore: biased
+        )
     }
 
-    private func buildBigrams(_ chars: [Character]) -> [UInt64: Int] {
-        var counts: [UInt64: Int] = [:]
-        counts.reserveCapacity(max(0, chars.count - 1))
-        guard chars.count >= 2 else { return counts }
-        for i in 0..<(chars.count - 1) {
-            counts[bigramKey(chars[i], chars[i + 1]), default: 0] += 1
+    private func updateBestPair(
+        candidate: WindowCandidate,
+        windowLen: Int,
+        best: inout WindowCandidate?,
+        secondBest: inout WindowCandidate?
+    ) {
+        if best == nil || candidate.biasedScore > best!.biasedScore {
+            if let prevBest = best, abs(prevBest.endCharOffset - candidate.endCharOffset) > windowLen {
+                if secondBest == nil || prevBest.rawScore > secondBest!.rawScore {
+                    secondBest = prevBest
+                }
+            }
+            best = candidate
+        } else if let currentBest = best,
+                  abs(currentBest.endCharOffset - candidate.endCharOffset) > windowLen {
+            if secondBest == nil || candidate.rawScore > secondBest!.rawScore {
+                secondBest = candidate
+            }
         }
-        return counts
+    }
+
+    private func buildFastBigramTable(_ scalars: ContiguousArray<UInt32>) -> (
+        hashKeys: [UInt64],
+        hashIdx: [Int],
+        mask: Int,
+        counts: [Int],
+        total: Int
+    ) {
+        guard scalars.count >= 2 else { return ([], [], 0, [], 0) }
+        let rawTotal = scalars.count - 1
+        var cap = 128
+        while cap < rawTotal * 3 { cap *= 2 }
+        let mask = cap - 1
+        var hashKeys = [UInt64](repeating: 0, count: cap)
+        var hashIdx = [Int](repeating: -1, count: cap)
+        var counts: [Int] = []
+        counts.reserveCapacity(rawTotal)
+
+        for i in 0..<rawTotal {
+            let key = (UInt64(scalars[i]) << 32) | UInt64(scalars[i + 1])
+            guard key != 0 else { continue }
+            var slot = Int((key &* 0x9E3779B97F4A7C15) >> 57) & mask
+            while true {
+                let existing = hashKeys[slot]
+                if existing == 0 {
+                    hashKeys[slot] = key
+                    let newIdx = counts.count
+                    hashIdx[slot] = newIdx
+                    counts.append(1)
+                    break
+                } else if existing == key {
+                    counts[hashIdx[slot]] += 1
+                    break
+                }
+                slot = (slot + 1) & mask
+            }
+        }
+        return (hashKeys, hashIdx, mask, counts, rawTotal)
     }
 
     @inline(__always)
@@ -523,58 +661,83 @@ public final class ScriptAligner {
         return hits
     }
 
-    private func diceSimilarityFast(queryBigrams: [UInt64: Int], queryTotal: Int, start: Int, length: Int) -> Double {
+    private func diceSimilarityFast(
+        keyToIndex: [UInt64: Int],
+        queryCounts: [Int],
+        queryTotal: Int,
+        seenCounts: inout [Int],
+        seenStamp: inout [Int],
+        stamp: Int,
+        start: Int,
+        length: Int
+    ) -> Double {
         let candidateCount = length - 1
         guard candidateCount > 0, queryTotal > 0, start + candidateCount <= phoneticBigrams.count else { return 0 }
         var intersection = 0
-        var seen: [UInt64: Int] = [:]
         for i in start..<(start + candidateCount) {
             let key = phoneticBigrams[i]
-            if let allowed = queryBigrams[key] {
-                let used = seen[key] ?? 0
-                if used < allowed {
+            if let idx = keyToIndex[key] {
+                let used = seenStamp[idx] == stamp ? seenCounts[idx] : 0
+                if used < queryCounts[idx] {
                     intersection += 1
-                    seen[key] = used + 1
+                    seenStamp[idx] = stamp
+                    seenCounts[idx] = used + 1
                 }
             }
         }
         return Double(2 * intersection) / Double(queryTotal + candidateCount)
     }
 
-    private func longestCommonSubstringRatio(query: [Character], candidate: [Character]) -> Double {
+    private func longestCommonSubstringRatio(
+        query: ContiguousArray<UInt32>,
+        candidateStart: Int,
+        candidateLen: Int,
+        prev: inout [Int],
+        curr: inout [Int]
+    ) -> Double {
         let m = query.count
-        let n = candidate.count
-        guard m > 0, n > 0 else { return 0 }
+        let n = candidateLen
+        guard m > 0, n > 0, candidateStart + n <= phoneticScalars.count else { return 0 }
 
-        var prev = [Int](repeating: 0, count: n + 1)
-        var curr = [Int](repeating: 0, count: n + 1)
         var maxLen = 0
-
-        for i in 1...m {
-            let qChar = query[i - 1]
-            for j in 1...n {
-                if qChar == candidate[j - 1] {
-                    let val = prev[j - 1] + 1
-                    curr[j] = val
-                    if val > maxLen {
-                        maxLen = val
+        query.withUnsafeBufferPointer { qPtr in
+            phoneticScalars.withUnsafeBufferPointer { pPtr in
+                let cBase = pPtr.baseAddress! + candidateStart
+                prev.withUnsafeMutableBufferPointer { prevPtr in
+                    curr.withUnsafeMutableBufferPointer { currPtr in
+                        for j in 0...n { prevPtr[j] = 0 }
+                        currPtr[0] = 0
+                        for i in 0..<m {
+                            let qChar = qPtr[i]
+                            for j in 0..<n {
+                                if qChar == cBase[j] {
+                                    let val = prevPtr[j] + 1
+                                    currPtr[j + 1] = val
+                                    if val > maxLen {
+                                        maxLen = val
+                                    }
+                                } else {
+                                    currPtr[j + 1] = 0
+                                }
+                            }
+                            for j in 0...n { prevPtr[j] = currPtr[j] }
+                        }
                     }
-                } else {
-                    curr[j] = 0
                 }
             }
-            swap(&prev, &curr)
         }
 
         return Double(maxLen) / Double(min(m, n))
     }
 
-    private func tailOverlapScore(query: [Character], candidate: [Character]) -> Double {
-        let checkLen = min(4, min(query.count, candidate.count))
-        guard checkLen > 0 else { return 0 }
+    private func tailOverlapScore(query: ContiguousArray<UInt32>, candidateStart: Int, candidateLen: Int) -> Double {
+        let checkLen = min(4, min(query.count, candidateLen))
+        guard checkLen > 0, candidateStart + candidateLen <= phoneticScalars.count else { return 0 }
         var matches = 0
+        let qEnd = query.count
+        let cEnd = candidateStart + candidateLen
         for i in 1...checkLen {
-            if query[query.count - i] == candidate[candidate.count - i] {
+            if query[qEnd - i] == phoneticScalars[cEnd - i] {
                 matches += 1
             }
         }
