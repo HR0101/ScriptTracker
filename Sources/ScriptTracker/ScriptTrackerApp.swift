@@ -77,6 +77,14 @@ struct ScriptTrackerApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
+                Button("スライド (.pptx / Marp .md) から取り込み...") {
+                    viewModel.importSlideDeckPanel()
+                }
+
+                Button("起動中の Keynote から発表者ノートを取り込み") {
+                    viewModel.importFromKeynote()
+                }
+
                 Button("保存") {
                     viewModel.saveCurrentScript()
                 }
@@ -154,6 +162,16 @@ struct ScriptTrackerApp: App {
                     viewModel.isShowingVoiceTranscriber = true
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button("本番前プリフライトチェック...") {
+                    viewModel.isShowingPreflight = true
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Button("想定Q&A・パニック要約...") {
+                    viewModel.isShowingQADrawer.toggle()
+                }
+                .keyboardShortcut("q", modifiers: [.command, .shift])
             }
         }
     }
@@ -173,15 +191,37 @@ private final class OverlayCoordinator {
             guard let self, let viewModel, let settings else { return }
             if visible {
                 self.controller.show(viewModel: viewModel, settings: settings)
+                self.controller.applyPreset(settings.hudPlacementPreset)
             } else {
                 self.controller.hide(notify: false)
             }
+        }
+
+        viewModel.onSnapHUDToNotch = { [weak self, weak viewModel, weak settings] in
+            guard let self, let viewModel, let settings else { return }
+            if !viewModel.isFloatingOverlayVisible {
+                viewModel.setOverlayVisible(true)
+            }
+            self.controller.applyPreset(.cameraNotchLock)
+            settings.hudPlacementPreset = .cameraNotchLock
+        }
+
+        viewModel.displayMonitor.onScreenParametersChanged = { [weak self] in
+            self?.controller.clampToVisibleScreens()
         }
 
         settings.$overlayOpacity
             .receive(on: RunLoop.main)
             .sink { [weak self] opacity in
                 self?.controller.updateOpacity(opacity)
+            }
+            .store(in: &cancellables)
+
+        settings.$hudPlacementPreset
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] preset in
+                self?.controller.applyPreset(preset)
             }
             .store(in: &cancellables)
     }

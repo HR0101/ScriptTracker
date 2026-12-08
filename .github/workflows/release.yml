@@ -1,0 +1,60 @@
+name: Release ScriptTracker
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run SwiftPM test suite
+        run: swift test
+
+      - name: Build release .app bundle
+        run: ./scripts/build_app.sh
+
+      - name: Verify code signature
+        run: codesign --verify --strict --verbose=2 build/ScriptTracker.app
+
+      - name: Package .app archive and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          ARCHIVE="dist/ScriptTracker-${TAG}-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/ScriptTracker.app "${ARCHIVE}"
+          (cd dist && shasum -a 256 "ScriptTracker-${TAG}-arm64.zip" > SHA256SUMS.txt)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/ScriptTracker-*-arm64.zip'
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ScriptTracker-${{ github.ref_name }}-arm64.zip
+            dist/SHA256SUMS.txt
+          body: |
+            ## ScriptTracker ${{ github.ref_name }} (macOS 14+ / Apple Silicon)
+
+            ### インストール・起動手順
+            1. `ScriptTracker-${{ github.ref_name }}-arm64.zip` を展開し、`ScriptTracker.app` を `/Applications` へ移動します。
+            2. アドホック署名ビルドのため、初回起動時に Gatekeeper の警告が出た場合は以下を実行してください：
+               ```bash
+               xattr -cr /Applications/ScriptTracker.app
+               ```
+            3. SHA-256 チェックサムは添付の `SHA256SUMS.txt` および GitHub Attestation で検証できます。

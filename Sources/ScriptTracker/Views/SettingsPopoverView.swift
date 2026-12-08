@@ -215,10 +215,26 @@ public struct SettingsPopoverView: View {
 
                 StudioDivider(.horizontal, style: .etched)
 
+                // HUD配置プリセット
+                VStack(alignment: .leading, spacing: 7) {
+                    StudioSectionLabel("HUD PLACEMENT PRESET")
+                    StudioSegmentedControl(
+                        selection: $settings.hudPlacementPreset,
+                        items: [
+                            StudioSegmentedItem(.standard, label: "標準"),
+                            StudioSegmentedItem(.cameraNotchLock, label: "ノッチ直下"),
+                            StudioSegmentedItem(.compact, label: "コンパクト")
+                        ],
+                        accent: settings.theme.accentColor,
+                        compact: true
+                    )
+                }
+
                 // LEDロッカースイッチ群
                 VStack(alignment: .leading, spacing: 6) {
                     StudioSectionLabel("BEHAVIOR")
                     Toggle("自動スクロール（中央固定）", isOn: $settings.autoScrollEnabled)
+                    Toggle("[スライド切替] キューでスライド自動送り", isOn: $settings.autoAdvanceSlidesOnCue)
                     Toggle("オンデバイス音声認識を優先 (Apple)", isOn: $settings.preferOnDevice)
                     Toggle("ミラー反転（物理プロンプター）", isOn: $settings.mirrorMode)
                     Toggle("カウントダウン00:00で通知音", isOn: $settings.enableTimerSoundAlert)
@@ -226,6 +242,27 @@ public struct SettingsPopoverView: View {
                     Toggle("認識テキスト字幕を表示", isOn: $settings.showRecognizedTranscript)
                 }
                 .toggleStyle(StudioToggleStyle(accent: settings.theme.accentColor))
+
+                StudioDivider(.horizontal, style: .etched)
+
+                // 録音プライバシー設定
+                VStack(alignment: .leading, spacing: 8) {
+                    StudioSectionLabel("RECORDING PRIVACY")
+                    StudioSegmentedControl(
+                        selection: $settings.recordingRetentionPolicy,
+                        items: [
+                            StudioSegmentedItem(.deleteAfterTranscribe, label: "即時削除"),
+                            StudioSegmentedItem(.keepSevenDays, label: "7日保持"),
+                            StudioSegmentedItem(.keepManual, label: "手動")
+                        ],
+                        accent: settings.theme.accentColor,
+                        compact: true
+                    )
+                    Button("保存済み録音データを全削除") {
+                        _ = RecordingPrivacyManager.deleteAllRecordings()
+                    }
+                    .buttonStyle(StudioButtonStyle(.ghost, accent: StudioPalette.signalAmber, compact: true))
+                }
 
                 StudioDivider(.horizontal, style: .etched)
 

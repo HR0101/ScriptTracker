@@ -27,7 +27,12 @@ public enum TextNormalizer {
     public static func toPhoneticHiragana(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
 
-        let nsText = text as NSString
+        let preprocessed = PronunciationDictionary.removeFillers(
+            PronunciationDictionary.expandTechnicalTerms(text)
+        )
+        let working = preprocessed.isEmpty ? text : preprocessed
+
+        let nsText = working as NSString
         let totalLength = nsText.length
         guard totalLength > 0 else { return "" }
 
@@ -35,12 +40,12 @@ public enum TextNormalizer {
         let locale = Locale(identifier: "ja_JP") as CFLocale
         guard let tokenizer = CFStringTokenizerCreate(
             kCFAllocatorDefault,
-            text as CFString,
+            working as CFString,
             range,
             kCFStringTokenizerUnitWord,
             locale
         ) else {
-            return normalize(katakanaToHiragana(text))
+            return normalize(katakanaToHiragana(working))
         }
 
         var buffer = ""

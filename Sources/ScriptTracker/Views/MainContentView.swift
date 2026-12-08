@@ -106,6 +106,53 @@ public struct MainContentView: View {
                 )
             }
         }
+        .overlay {
+            ElasticSheetOverlay(isPresented: $viewModel.isShowingPreflight, maxWidth: 680, maxHeight: 540) {
+                PreflightCheckSheet(
+                    viewModel: viewModel,
+                    settings: settings,
+                    displayMonitor: viewModel.displayMonitor,
+                    director: viewModel.director,
+                    onSnapNotchHUD: { viewModel.onSnapHUDToNotch?() },
+                    onStartPresentation: {
+                        viewModel.setOverlayVisible(true)
+                        if !viewModel.trackingState.isListening {
+                            viewModel.toggleListening()
+                        }
+                    },
+                    onClose: { viewModel.isShowingPreflight = false }
+                )
+            }
+        }
+        .overlay {
+            ElasticSheetOverlay(isPresented: $viewModel.isShowingQADrawer, maxWidth: 740, maxHeight: 560) {
+                QACopilotDrawerView(
+                    viewModel: viewModel,
+                    store: viewModel.qaStore,
+                    settings: settings,
+                    onClose: { viewModel.isShowingQADrawer = false }
+                )
+            }
+        }
+        .overlay {
+            ElasticSheetOverlay(
+                isPresented: Binding(
+                    get: { viewModel.activeCoachReport != nil },
+                    set: { if !$0 { viewModel.activeCoachReport = nil } }
+                ),
+                maxWidth: 720,
+                maxHeight: 560
+            ) {
+                if let report = viewModel.activeCoachReport {
+                    SpeechCoachReportSheet(
+                        report: report,
+                        accentColor: settings.theme.accentColor,
+                        onJumpToSentence: { idx in viewModel.jumpToSentence(idx) },
+                        onClose: { viewModel.activeCoachReport = nil }
+                    )
+                }
+            }
+        }
         .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }

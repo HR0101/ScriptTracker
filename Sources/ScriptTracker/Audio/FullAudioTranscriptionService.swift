@@ -19,7 +19,7 @@ public final class FullAudioTranscriptionService: ObservableObject {
     private var levelTimerTask: Task<Void, Never>?
     private var transcriptionTask: Task<Void, Never>?
 
-    private let pcmCollector = FullRecordingPCMCollector()
+    private var chunkWriter: StreamingAudioChunkWriter?
     private let levelBox = RecorderLevelBox()
     private let cohereClient = CohereTranscribeClient(profile: .fullTranscription)
 
@@ -51,50 +51,60 @@ public final class FullAudioTranscriptionService: ObservableObject {
         guard isRecording else { return }
         stopEngineCapture()
 
-        let samples = pcmCollector.drainSamples()
-        guard samples.count >= 4_000 else {
+        let writer = chunkWriter
+        chunkWriter = nil
+        let duration = writer?.recordedDuration ?? 0
+        let chunkURLs = writer?.finalize() ?? []
+
+        guard !chunkURLs.isEmpty, duration >= 0.35 else {
+            writer?.cleanupAllChunks()
             errorMessage = "録音時間が短すぎます。もう少し話してから停止してください。"
             statusMessage = "待機中"
             return
         }
 
-        let wavData = SlidingAudioWindowBuffer.encodePCM16WAV(samples: samples, sampleRate: 16_000)
-        do {
-            let fileURL = try persistWAV(wavData)
-            lastAudioURL = fileURL
-            transcribeFile(url: fileURL, wavData: wavData, settings: settings, coordinator: coordinator)
-        } catch {
-            errorMessage = "録音ファイルの保存に失敗しました: \(error.localizedDescription)"
-            statusMessage = "保存エラー"
-        }
+        lastAudioURL = chunkURLs.last
+        transcribeChunkFiles(
+            urls: chunkURLs,
+            settings: settings,
+            coordinator: coordinator,
+            applyRetentionAfterward: true
+        )
     }
 
     public func transcribeImportedAudio(url: URL, settings: AppSettings, coordinator: ASREngineCoordinator) {
         guard !isRecording, !isTranscribing else { return }
         errorMessage = nil
         lastAudioURL = url
-        let rawData = try? Data(contentsOf: url)
-        transcribeFile(url: url, wavData: rawData, settings: settings, coordinator: coordinator)
+        transcribeChunkFiles(
+            urls: [url],
+            settings: settings,
+            coordinator: coordinator,
+            applyRetentionAfterward: false
+        )
     }
 
     public func cancelAll() {
         stopEngineCapture()
+        chunkWriter?.cleanupAllChunks()
+        chunkWriter = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
         isTranscribing = false
     }
 
-    private func transcribeFile(
-        url: URL,
-        wavData: Data?,
+    private func transcribeChunkFiles(
+        urls: [URL],
         settings: AppSettings,
-        coordinator: ASREngineCoordinator
+        coordinator: ASREngineCoordinator,
+        applyRetentionAfterward: Bool
     ) {
         isTranscribing = true
         errorMessage = nil
         let language = settings.language
         let preferOnDevice = settings.preferOnDevice
         let allowAppleFallback = settings.autoFallbackToAppleSpeech
+        let retentionPolicy = settings.recordingRetentionPolicy
         statusMessage = "音声認識エンジンを準備中..."
 
         transcriptionTask?.cancel()
@@ -105,45 +115,57 @@ public final class FullAudioTranscriptionService: ObservableObject {
                 guard !Task.isCancelled else { return }
 
                 var usedTag = resolved.consoleTag
-                let text: String
+                var parts: [String] = []
+                let totalChunks = urls.count
 
-                switch resolved {
-                case .appleSpeech(let notice):
-                    if let notice {
-                        self.statusMessage = "\(notice)（Apple 純正で文字起こし中...）"
-                    } else {
-                        self.statusMessage = "APPLE ASR で全文を文字起こし中..."
-                    }
-                    text = try await self.transcribeWithAppleSpeech(
-                        fileURL: url,
-                        language: language,
-                        preferOnDevice: preferOnDevice
-                    )
+                for (idx, chunkURL) in urls.enumerated() {
+                    guard !Task.isCancelled else { return }
+                    let progressSuffix = totalChunks > 1 ? " (\(idx + 1)/\(totalChunks))" : ""
+                    let chunkText: String
 
-                case .cohereLocal(let cfg), .cohereAPI(let cfg, _):
-                    self.statusMessage = "\(resolved.consoleTag) で全文を文字起こし中..."
-                    do {
-                        let data = try wavData ?? Data(contentsOf: url)
-                        text = try await self.cohereClient.transcribe(wavData: data, config: cfg)
-                        coordinator.reportCohereSuccess()
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        coordinator.reportCohereFailure(error.localizedDescription)
-                        guard allowAppleFallback else { throw error }
-                        coordinator.markRuntimeFallback(reason: "Cohere 失敗のため Apple 純正へフォールバック")
-                        usedTag = "APPLE ASR • FALLBACK"
-                        self.statusMessage = "Cohere 失敗のため Apple 純正へ自動切替して文字起こし中..."
-                        text = try await self.transcribeWithAppleSpeech(
-                            fileURL: url,
+                    switch resolved {
+                    case .appleSpeech(let notice):
+                        if let notice {
+                            self.statusMessage = "\(notice)（Apple 純正で文字起こし中\(progressSuffix)...）"
+                        } else {
+                            self.statusMessage = "APPLE ASR で全文を文字起こし中\(progressSuffix)..."
+                        }
+                        chunkText = try await self.transcribeWithAppleSpeech(
+                            fileURL: chunkURL,
                             language: language,
                             preferOnDevice: preferOnDevice
                         )
+
+                    case .cohereLocal(let cfg), .cohereAPI(let cfg, _):
+                        self.statusMessage = "\(resolved.consoleTag) で全文を文字起こし中\(progressSuffix)..."
+                        do {
+                            let data = try Data(contentsOf: chunkURL)
+                            chunkText = try await self.cohereClient.transcribe(wavData: data, config: cfg)
+                            coordinator.reportCohereSuccess()
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            coordinator.reportCohereFailure(error.localizedDescription)
+                            guard allowAppleFallback else { throw error }
+                            coordinator.markRuntimeFallback(reason: "Cohere 失敗のため Apple 純正へフォールバック")
+                            usedTag = "APPLE ASR • FALLBACK"
+                            self.statusMessage = "Cohere 失敗のため Apple 純正へ自動切替中\(progressSuffix)..."
+                            chunkText = try await self.transcribeWithAppleSpeech(
+                                fileURL: chunkURL,
+                                language: language,
+                                preferOnDevice: preferOnDevice
+                            )
+                        }
+                    }
+
+                    let trimmed = chunkText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        parts.append(trimmed)
                     }
                 }
 
                 guard !Task.isCancelled else { return }
-                let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleaned = parts.joined(separator: "\n")
                 if cleaned.isEmpty {
                     self.statusMessage = "音声が検出されませんでした。"
                 } else {
@@ -153,6 +175,10 @@ public final class FullAudioTranscriptionService: ObservableObject {
                         self.transcribedText += "\n\n" + cleaned
                     }
                     self.statusMessage = "文字起こしが完了しました（\(cleaned.count) 文字 / \(usedTag)）"
+                }
+
+                if applyRetentionAfterward {
+                    RecordingPrivacyManager.applyRetentionPolicy(retentionPolicy)
                 }
                 self.isTranscribing = false
             } catch {
@@ -232,20 +258,44 @@ public final class FullAudioTranscriptionService: ObservableObject {
 
     private func beginEngineCapture() {
         stopEngineCapture()
-        pcmCollector.reset()
         levelBox.reset()
         recordingDuration = 0
+
+        let recordingsDir: URL
+        do {
+            recordingsDir = try RecordingPrivacyManager.secureRecordingsDirectory()
+        } catch {
+            errorMessage = "録音フォルダの作成に失敗しました: \(error.localizedDescription)"
+            statusMessage = "保存先エラー"
+            return
+        }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let prefix = "rec_\(formatter.string(from: Date()))"
+
+        let writer: StreamingAudioChunkWriter
+        do {
+            writer = try StreamingAudioChunkWriter(directory: recordingsDir, sessionPrefix: prefix)
+        } catch {
+            errorMessage = "録音ライターの初期化に失敗しました: \(error.localizedDescription)"
+            statusMessage = "録音エラー"
+            return
+        }
+        self.chunkWriter = writer
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
         let hwFormat = inputNode.inputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            writer.cleanupAllChunks()
+            self.chunkWriter = nil
             errorMessage = "有効なマイク入力デバイスが見つかりません。"
             statusMessage = "マイク未検出"
             return
         }
 
-        Self.installCaptureTap(on: inputNode, collector: pcmCollector, levelBox: levelBox)
+        Self.installCaptureTap(on: inputNode, writer: writer, levelBox: levelBox)
         isTapInstalled = true
         audioEngine = engine
 
@@ -254,13 +304,15 @@ public final class FullAudioTranscriptionService: ObservableObject {
             try engine.start()
         } catch {
             stopEngineCapture()
+            writer.cleanupAllChunks()
+            self.chunkWriter = nil
             errorMessage = "録音の開始に失敗しました: \(error.localizedDescription)"
             statusMessage = "録音エラー"
             return
         }
 
         isRecording = true
-        statusMessage = "録音中... 話し終えたら「停止して文字起こし」を押してください。"
+        statusMessage = "ディスクへストリーミング録音中... 話し終えたら「停止して文字起こし」を押してください。"
 
         let startTime = Date()
         levelTimerTask?.cancel()
@@ -296,22 +348,6 @@ public final class FullAudioTranscriptionService: ObservableObject {
         levelBox.reset()
     }
 
-    private func persistWAV(_ data: Data) throws -> URL {
-        let fm = FileManager.default
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        let dir = appSupport
-            .appendingPathComponent("ScriptTracker", isDirectory: true)
-            .appendingPathComponent("Recordings", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd_HHmmss"
-        let fileURL = dir.appendingPathComponent("rec_\(formatter.string(from: Date())).wav")
-        try data.write(to: fileURL, options: .atomic)
-        return fileURL
-    }
-
     private func requestMicrophoneAccess() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
@@ -341,14 +377,77 @@ public final class FullAudioTranscriptionService: ObservableObject {
 
     private nonisolated static func installCaptureTap(
         on inputNode: AVAudioInputNode,
-        collector: FullRecordingPCMCollector,
+        writer: StreamingAudioChunkWriter,
         levelBox: RecorderLevelBox
     ) {
+        let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: false
+        )!
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
-            collector.append(buffer: buffer)
             levelBox.update(computeRMS(buffer))
+            if let resampled = resampleTo16kMono(buffer, targetFormat: targetFormat) {
+                try? writer.append(buffer: resampled)
+            }
         }
+    }
+
+    private nonisolated static func resampleTo16kMono(
+        _ buffer: AVAudioPCMBuffer,
+        targetFormat: AVAudioFormat
+    ) -> AVAudioPCMBuffer? {
+        let frames = Int(buffer.frameLength)
+        let srcRate = buffer.format.sampleRate
+        guard frames > 0, srcRate > 0 else { return nil }
+
+        var mono = [Float](repeating: 0, count: frames)
+        if let floatData = buffer.floatChannelData?[0] {
+            for i in 0..<frames {
+                let v = floatData[i]
+                mono[i] = v.isFinite ? v : 0
+            }
+        } else if let int16Data = buffer.int16ChannelData?[0] {
+            let scale: Float = 1.0 / Float(Int16.max)
+            for i in 0..<frames {
+                mono[i] = Float(int16Data[i]) * scale
+            }
+        } else {
+            return nil
+        }
+
+        let resampled: [Float]
+        if abs(srcRate - 16_000) < 1.0 {
+            resampled = mono
+        } else {
+            let ratio = srcRate / 16_000
+            let outCount = max(1, Int(Double(frames) / ratio))
+            var out = [Float](repeating: 0, count: outCount)
+            for i in 0..<outCount {
+                let srcPos = Double(i) * ratio
+                let idx = min(Int(srcPos), frames - 1)
+                let nextIdx = min(idx + 1, frames - 1)
+                let frac = Float(srcPos - Double(idx))
+                out[i] = mono[idx] * (1 - frac) + mono[nextIdx] * frac
+            }
+            resampled = out
+        }
+
+        guard let outBuf = AVAudioPCMBuffer(
+            pcmFormat: targetFormat,
+            frameCapacity: AVAudioFrameCount(resampled.count)
+        ) else { return nil }
+        outBuf.frameLength = AVAudioFrameCount(resampled.count)
+        if let dst = outBuf.floatChannelData?[0] {
+            resampled.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    dst.update(from: base, count: resampled.count)
+                }
+            }
+        }
+        return outBuf
     }
 
     private nonisolated static func computeRMS(_ buffer: AVAudioPCMBuffer) -> Float {
@@ -374,75 +473,6 @@ public final class FullAudioTranscriptionService: ObservableObject {
         let db = 20.0 * log10(max(rms, 1e-6))
         guard db.isFinite else { return 0 }
         return min(max((db + 55.0) / 50.0, 0), 1)
-    }
-}
-
-private final class FullRecordingPCMCollector: @unchecked Sendable {
-    private let targetSampleRate: Double = 16_000
-    // Cap at 15 minutes (~14.4M samples) to keep memory safe
-    private let maxSamples: Int = 16_000 * 60 * 15
-    private let lock = OSAllocatedUnfairLock<[Float]>(initialState: [])
-
-    func reset() {
-        lock.withLock { $0.removeAll(keepingCapacity: true) }
-    }
-
-    func append(buffer: AVAudioPCMBuffer) {
-        let frames = Int(buffer.frameLength)
-        let srcRate = buffer.format.sampleRate
-        guard frames > 0, srcRate > 0 else { return }
-
-        var mono = [Float](repeating: 0, count: frames)
-        if let floatData = buffer.floatChannelData?[0] {
-            for i in 0..<frames {
-                let v = floatData[i]
-                mono[i] = v.isFinite ? v : 0
-            }
-        } else if let int16Data = buffer.int16ChannelData?[0] {
-            let scale: Float = 1.0 / Float(Int16.max)
-            for i in 0..<frames {
-                mono[i] = Float(int16Data[i]) * scale
-            }
-        } else {
-            return
-        }
-
-        let resampled: [Float]
-        if abs(srcRate - targetSampleRate) < 1.0 {
-            resampled = mono
-        } else {
-            let ratio = srcRate / targetSampleRate
-            let outCount = max(1, Int(Double(frames) / ratio))
-            var out = [Float](repeating: 0, count: outCount)
-            for i in 0..<outCount {
-                let srcPos = Double(i) * ratio
-                let idx = min(Int(srcPos), frames - 1)
-                let nextIdx = min(idx + 1, frames - 1)
-                let frac = Float(srcPos - Double(idx))
-                out[i] = mono[idx] * (1 - frac) + mono[nextIdx] * frac
-            }
-            resampled = out
-        }
-
-        let limit = maxSamples
-        lock.withLock { samples in
-            if samples.count < limit {
-                let remaining = limit - samples.count
-                if resampled.count <= remaining {
-                    samples.append(contentsOf: resampled)
-                } else {
-                    samples.append(contentsOf: resampled.prefix(remaining))
-                }
-            }
-        }
-    }
-
-    func drainSamples() -> [Float] {
-        lock.withLock { samples in
-            let out = samples
-            samples.removeAll(keepingCapacity: false)
-            return out
-        }
     }
 }
 

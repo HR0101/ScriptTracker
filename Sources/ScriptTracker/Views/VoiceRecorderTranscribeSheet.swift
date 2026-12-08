@@ -195,6 +195,19 @@ public struct VoiceRecorderTranscribeSheet: View {
                 .disabled(service.transcribedText.isEmpty)
 
                 Button {
+                    viewModel.openSpeechCoachReport(
+                        transcript: service.transcribedText,
+                        duration: max(service.recordingDuration, 1.0)
+                    )
+                    service.cancelAll()
+                    onClose()
+                } label: {
+                    Label("スピーチ診断", systemImage: "chart.bar.doc.horizontal")
+                }
+                .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
+                .disabled(service.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
                     viewModel.createScriptFromTranscript(service.transcribedText)
                     service.cancelAll()
                     onClose()

@@ -30,6 +30,9 @@ public final class AppSettings: ObservableObject {
         static let targetDurationMinutes: Double = 5.0
         static let enableTimerSoundAlert: Bool = false
         static let mirrorMode: Bool = false
+        static let recordingRetentionPolicy: RecordingRetentionPolicy = .keepSevenDays
+        static let hudPlacementPreset: HUDPlacementPreset = .standard
+        static let autoAdvanceSlidesOnCue: Bool = false
     }
 
     private enum Keys {
@@ -53,6 +56,9 @@ public final class AppSettings: ObservableObject {
         static let targetDurationMinutes = "scriptTracker.settings.targetDurationMinutes"
         static let enableTimerSoundAlert = "scriptTracker.settings.enableTimerSoundAlert"
         static let mirrorMode = "scriptTracker.settings.mirrorMode"
+        static let recordingRetentionPolicy = "scriptTracker.settings.recordingRetentionPolicy"
+        static let hudPlacementPreset = "scriptTracker.settings.hudPlacementPreset"
+        static let autoAdvanceSlidesOnCue = "scriptTracker.settings.autoAdvanceSlidesOnCue"
     }
 
     private let userDefaults: UserDefaults
@@ -125,7 +131,7 @@ public final class AppSettings: ObservableObject {
     @Published public var cohereCredential: String {
         didSet {
             guard !isRestoring else { return }
-            userDefaults.set(cohereCredential, forKey: Keys.cohereCredential)
+            KeychainCredentialStore.save(cohereCredential)
         }
     }
 
@@ -210,6 +216,27 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var recordingRetentionPolicy: RecordingRetentionPolicy {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(recordingRetentionPolicy.rawValue, forKey: Keys.recordingRetentionPolicy)
+        }
+    }
+
+    @Published public var hudPlacementPreset: HUDPlacementPreset {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(hudPlacementPreset.rawValue, forKey: Keys.hudPlacementPreset)
+        }
+    }
+
+    @Published public var autoAdvanceSlidesOnCue: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(autoAdvanceSlidesOnCue, forKey: Keys.autoAdvanceSlidesOnCue)
+        }
+    }
+
     public var localCohereEndpointURL: URL? {
         var components = URLComponents()
         components.scheme = "http"
@@ -245,7 +272,10 @@ public final class AppSettings: ObservableObject {
             .flatMap(SpeechEngineType.init(rawValue:)) ?? Defaults.speechEngine
         self.cohereModelID = userDefaults.string(forKey: Keys.cohereModelID) ?? Defaults.cohereModelID
         self.cohereLocalPort = min(max(storedPort, 1024), 65535)
-        self.cohereCredential = userDefaults.string(forKey: Keys.cohereCredential) ?? Defaults.cohereCredential
+        self.cohereCredential = KeychainCredentialStore.migrateFromUserDefaultsIfNeeded(
+            userDefaults: userDefaults,
+            legacyKey: Keys.cohereCredential
+        )
         self.autoStartLocalCohere = (userDefaults.object(forKey: Keys.autoStartLocalCohere) as? Bool) ?? Defaults.autoStartLocalCohere
         self.autoFallbackToAppleSpeech = (userDefaults.object(forKey: Keys.autoFallbackToAppleSpeech) as? Bool) ?? Defaults.autoFallbackToAppleSpeech
         self.allowCloudFallback = (userDefaults.object(forKey: Keys.allowCloudFallback) as? Bool) ?? Defaults.allowCloudFallback
@@ -257,6 +287,11 @@ public final class AppSettings: ObservableObject {
         self.targetDurationMinutes = Self.clamp(storedDuration, to: Self.targetDurationMinutesRange)
         self.enableTimerSoundAlert = (userDefaults.object(forKey: Keys.enableTimerSoundAlert) as? Bool) ?? Defaults.enableTimerSoundAlert
         self.mirrorMode = (userDefaults.object(forKey: Keys.mirrorMode) as? Bool) ?? Defaults.mirrorMode
+        self.recordingRetentionPolicy = userDefaults.string(forKey: Keys.recordingRetentionPolicy)
+            .flatMap(RecordingRetentionPolicy.init(rawValue:)) ?? Defaults.recordingRetentionPolicy
+        self.hudPlacementPreset = userDefaults.string(forKey: Keys.hudPlacementPreset)
+            .flatMap(HUDPlacementPreset.init(rawValue:)) ?? Defaults.hudPlacementPreset
+        self.autoAdvanceSlidesOnCue = (userDefaults.object(forKey: Keys.autoAdvanceSlidesOnCue) as? Bool) ?? Defaults.autoAdvanceSlidesOnCue
 
         self.isRestoring = false
     }
@@ -281,6 +316,9 @@ public final class AppSettings: ObservableObject {
         targetDurationMinutes = Defaults.targetDurationMinutes
         enableTimerSoundAlert = Defaults.enableTimerSoundAlert
         mirrorMode = Defaults.mirrorMode
+        recordingRetentionPolicy = Defaults.recordingRetentionPolicy
+        hudPlacementPreset = Defaults.hudPlacementPreset
+        autoAdvanceSlidesOnCue = Defaults.autoAdvanceSlidesOnCue
     }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {

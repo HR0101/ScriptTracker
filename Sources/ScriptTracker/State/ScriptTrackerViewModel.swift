@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 public final class ScriptTrackerViewModel: ObservableObject {
@@ -11,6 +12,10 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public let rehearsalHistory: RehearsalHistoryStore
     public let audioDevices: AudioDeviceManager
     public let asrCoordinator: ASREngineCoordinator
+    public let displayMonitor: DisplayMirroringMonitor
+    public let director: PresentationDirectorService
+    public let qaStore: QACardStore
+    public let pronunciationStore: PronunciationDictionaryStore
 
     public var activeEngineTag: String {
         asrCoordinator.activeStatusTag
@@ -27,6 +32,9 @@ public final class ScriptTrackerViewModel: ObservableObject {
     @Published public var isZenMode: Bool = false
     @Published public var isFloatingOverlayVisible: Bool = false
     @Published public var isShowingVoiceTranscriber: Bool = false
+    @Published public var isShowingPreflight: Bool = false
+    @Published public var isShowingQADrawer: Bool = false
+    @Published public var activeCoachReport: SpeechCoachReport?
     @Published public var isDemoRunning: Bool = false
     @Published public var isCountdownRunning: Bool = false
     @Published public var metrics: PresentationPaceMetrics = .zero
@@ -37,6 +45,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     @Published public var toastEvent: ElasticToastEvent?
 
     public var onOverlayVisibilityChanged: ((Bool) -> Void)?
+    public var onSnapHUDToNotch: (() -> Void)?
 
     public var isTimerActive: Bool {
         trackingState.isListening || isDemoRunning || isCountdownRunning
@@ -84,7 +93,11 @@ public final class ScriptTrackerViewModel: ObservableObject {
         library: ScriptLibraryStore? = nil,
         rehearsalHistory: RehearsalHistoryStore? = nil,
         audioDevices: AudioDeviceManager? = nil,
-        asrCoordinator: ASREngineCoordinator? = nil
+        asrCoordinator: ASREngineCoordinator? = nil,
+        displayMonitor: DisplayMirroringMonitor? = nil,
+        director: PresentationDirectorService? = nil,
+        qaStore: QACardStore? = nil,
+        pronunciationStore: PronunciationDictionaryStore? = nil
     ) {
         self.settings = settings ?? AppSettings()
         self.speechService = speechService ?? SpeechRecognitionService()
@@ -92,6 +105,10 @@ public final class ScriptTrackerViewModel: ObservableObject {
         self.rehearsalHistory = rehearsalHistory ?? RehearsalHistoryStore()
         self.audioDevices = audioDevices ?? AudioDeviceManager()
         self.asrCoordinator = asrCoordinator ?? ASREngineCoordinator()
+        self.displayMonitor = displayMonitor ?? DisplayMirroringMonitor()
+        self.director = director ?? PresentationDirectorService()
+        self.qaStore = qaStore ?? QACardStore()
+        self.pronunciationStore = pronunciationStore ?? PronunciationDictionaryStore()
 
         if let initial = self.library.selectedScript ?? self.library.sortedItems.first {
             loadLibraryItemIntoEditor(initial)
@@ -108,6 +125,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
         bindSpeechService()
         bindSettings()
         bindLibrarySaveStatus()
+        bindDirector()
         startPaceTimer()
     }
 
@@ -275,6 +293,105 @@ public final class ScriptTrackerViewModel: ObservableObject {
         currentSentenceIndex = parsedScript.sentences.isEmpty ? 0 : min(max(result.sentenceIndex, 0), maxSentence)
         matchConfidence = result.confidence.isFinite ? result.confidence : 0
         updateMetrics()
+
+        if let sentence = currentSentence {
+            let hasSlideCue = ScriptCueParser.extractCues(from: sentence.text).contains { $0.kind == .slide }
+            director.triggerSlideAdvanceIfNeeded(
+                sentenceID: sentence.id,
+                hasSlideCue: hasSlideCue,
+                autoAdvanceEnabled: settings.autoAdvanceSlidesOnCue && (trackingState.isListening || isDemoRunning)
+            )
+        }
+    }
+
+    private func bindDirector() {
+        director.onToggleListening = { [weak self] in self?.toggleListening() }
+        director.onNextSentence = { [weak self] in self?.nextSentence() }
+        director.onPreviousSentence = { [weak self] in self?.previousSentence() }
+        director.onJumpToNextSlideCue = { [weak self] in self?.jumpToNextSlideCue() }
+        director.onToggleQADrawer = { [weak self] in self?.isShowingQADrawer.toggle() }
+        if director.isAccessibilityTrusted {
+            director.startGlobalMonitoring()
+        }
+    }
+
+    public func jumpToNextSlideCue() {
+        let sentences = parsedScript.sentences
+        guard !sentences.isEmpty else { return }
+        let start = min(currentSentenceIndex + 1, sentences.count)
+        if let found = sentences[start...].first(where: { s in
+            ScriptCueParser.extractCues(from: s.text).contains { $0.kind == .slide }
+        }) {
+            jumpToSentence(found.id)
+            showToast("次のスライドキューへ移動しました", icon: "rectangle.on.rectangle.angled")
+        } else {
+            nextSentence()
+        }
+    }
+
+    public func openSpeechCoachReport(transcript: String, duration: TimeInterval) {
+        let report = SpeechDiffAnalyzer.analyze(
+            script: parsedScript,
+            transcript: transcript,
+            durationSeconds: max(duration, 1.0)
+        )
+        activeCoachReport = report
+    }
+
+    public func importSlideDeckPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "スライドファイル (.pptx / Marp .md) を選択"
+        var types: [UTType] = [.plainText]
+        if let pptx = UTType(filenameExtension: "pptx") { types.append(pptx) }
+        if let md = UTType(filenameExtension: "md") { types.append(md) }
+        panel.allowedContentTypes = types
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importSlideDeck(from: url)
+    }
+
+    public func importSlideDeck(from url: URL) {
+        do {
+            let imported: ImportedSlideScript
+            if url.pathExtension.lowercased() == "pptx" {
+                imported = try SlideDeckImporter.importPPTX(from: url)
+            } else {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                let title = url.deletingPathExtension().lastPathComponent
+                imported = SlideDeckImporter.convertMarpMarkdown(raw, title: title)
+            }
+            stopListening()
+            let item = library.createNewScript(
+                title: imported.title,
+                content: imported.content,
+                language: settings.language,
+                targetMinutes: settings.targetDurationMinutes
+            )
+            loadLibraryItemIntoEditor(item)
+            isEditing = false
+            showToast("\(imported.sourceDescription) から \(imported.slideCount) スライドを取り込みました", icon: "doc.richtext.fill", tint: StudioPalette.signalEmerald)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func importFromKeynote() {
+        do {
+            let imported = try SlideDeckImporter.importFromFrontmostKeynote()
+            stopListening()
+            let item = library.createNewScript(
+                title: imported.title,
+                content: imported.content,
+                language: settings.language,
+                targetMinutes: settings.targetDurationMinutes
+            )
+            loadLibraryItemIntoEditor(item)
+            isEditing = false
+            showToast("Keynote から \(imported.slideCount) スライドの発表者ノートを取り込みました", icon: "play.rectangle.fill", tint: StudioPalette.signalEmerald)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func updateMetrics() {

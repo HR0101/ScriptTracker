@@ -48,6 +48,30 @@ public struct LibrarySidebarView: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
 
+            if viewModel.displayMonitor.isMirroringActive {
+                Button {
+                    viewModel.isShowingPreflight = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(StudioPalette.signalAmber)
+                        Text("ミラーリング検出: カンペ映り込み注意")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(StudioPalette.inkPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(StudioPalette.signalAmber.opacity(0.16)))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(StudioPalette.signalAmber.opacity(0.55), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+
             // MARK: - Top Control Hub (ON AIR Tally + Oscilloscope + Mode + Timecode)
             sidebarPrimarySection
                 .padding(.horizontal, 12)
@@ -301,32 +325,37 @@ public struct LibrarySidebarView: View {
                 }
             }
 
-            Button {
-                viewModel.isShowingVoiceTranscriber = true
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "waveform.badge.mic")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(settings.theme.accentColor)
-                    Text("録音して全文文字起こし")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(StudioPalette.inkPrimary)
-                    Spacer()
-                    StudioKeycap("⌘⇧M")
+            HStack(spacing: 6) {
+                keycapTile(
+                    title: "診断前",
+                    systemImage: "checklist.checked",
+                    isActive: viewModel.isShowingPreflight,
+                    tint: StudioPalette.signalEmerald,
+                    help: "本番前プリフライトチェック (⌘⇧P)"
+                ) {
+                    viewModel.isShowingPreflight = true
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(StudioPalette.cardSurface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(StudioPalette.specularBorder, lineWidth: 1)
-                )
+
+                keycapTile(
+                    title: "Q&A",
+                    systemImage: "bolt.bubble",
+                    isActive: viewModel.isShowingQADrawer,
+                    tint: settings.theme.accentColor,
+                    help: "想定Q&A・パニック要約ドロワー (⌘⇧Q)"
+                ) {
+                    viewModel.isShowingQADrawer = true
+                }
+
+                keycapTile(
+                    title: "録音文字",
+                    systemImage: "waveform.badge.mic",
+                    isActive: viewModel.isShowingVoiceTranscriber,
+                    tint: settings.theme.accentColor,
+                    help: "音声を録音して全文文字起こし・スピーチ診断 (⌘⇧M)"
+                ) {
+                    viewModel.isShowingVoiceTranscriber = true
+                }
             }
-            .buttonStyle(SquishyPillButtonStyle(pressScaleX: 1.03, pressScaleY: 0.94))
-            .help("音声を録音または読み込んで全文テキスト化 (⌘⇧M)")
         }
     }
 
@@ -436,6 +465,13 @@ public struct LibrarySidebarView: View {
                         }
                         Button("研究発表テンプレート") {
                             viewModel.createScriptFromTemplate(title: "研究発表", content: SampleScripts.researchTemplate, targetMinutes: 7)
+                        }
+                        Divider()
+                        Button("スライド (.pptx / Marp .md) から取り込み...") {
+                            viewModel.importSlideDeckPanel()
+                        }
+                        Button("起動中の Keynote から発表者ノートを取り込み") {
+                            viewModel.importFromKeynote()
                         }
                         Divider()
                         Button("外部ファイル (.md/.txt) を開く...") {

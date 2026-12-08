@@ -100,6 +100,20 @@ public final class FloatingPrompterController {
         panel?.alphaValue = CGFloat(clamped)
     }
 
+    public func applyPreset(_ preset: HUDPlacementPreset) {
+        guard let panel else { return }
+        let targetFrame = DisplayMirroringMonitor.frame(for: preset, on: panel.screen)
+        panel.setFrame(targetFrame, display: true, animate: true)
+    }
+
+    public func clampToVisibleScreens() {
+        guard let panel else { return }
+        let clamped = DisplayMirroringMonitor.clampedFrame(panel.frame)
+        if clamped != panel.frame {
+            panel.setFrame(clamped, display: true, animate: false)
+        }
+    }
+
     private func attachHostingView(_ rootView: FloatingPrompterHUDView, to targetPanel: NSPanel) {
         let effectView = NSVisualEffectView()
         effectView.material = .hudWindow
