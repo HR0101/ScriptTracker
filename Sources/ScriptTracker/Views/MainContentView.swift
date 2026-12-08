@@ -80,6 +80,7 @@ public struct MainContentView: View {
             }
         }
         .frame(minWidth: 960, minHeight: 600)
+        .enforceWindowPrivacy(guard: viewModel.windowPrivacyGuard)
         .overlay {
             ElasticSheetOverlay(isPresented: $isShowingHistory, maxWidth: 720, maxHeight: 620) {
                 RehearsalHistorySheet(

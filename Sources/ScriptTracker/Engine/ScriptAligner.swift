@@ -6,6 +6,7 @@ public final class ScriptAligner {
     public private(set) var currentSentenceIndex: Int = 0
 
     private var phoneticChars: [Character] = []
+    private var phoneticBigrams: [UInt64] = []
     private var charToTokenIndex: [Int] = []
     private var tokenStartCharOffset: [Int] = []
     private var tokenEndCharOffset: [Int] = []
@@ -13,6 +14,9 @@ public final class ScriptAligner {
     private var consecutiveLowConfidenceCount: Int = 0
     private var pendingJumpCharOffset: Int?
     private var pendingJumpConfirmations: Int = 0
+    private var lastNonFinalQuery: String?
+    private var lastMatchConfidence: Double = 0
+    private var manualOverrideUntil: TimeInterval?
 
     public init(script: ParsedScript = .empty) {
         self.script = script
@@ -29,7 +33,21 @@ public final class ScriptAligner {
         currentTokenIndex = 0
         currentSentenceIndex = 0
         consecutiveLowConfidenceCount = 0
+        lastNonFinalQuery = nil
+        lastMatchConfidence = 0
+        manualOverrideUntil = nil
         clearPendingJump()
+    }
+
+    public func registerManualOverride(until timestamp: TimeInterval) {
+        manualOverrideUntil = timestamp
+        consecutiveLowConfidenceCount = 0
+        lastNonFinalQuery = nil
+        clearPendingJump()
+    }
+
+    public func clearManualOverride() {
+        manualOverrideUntil = nil
     }
 
     @discardableResult
@@ -86,6 +104,10 @@ public final class ScriptAligner {
     }
 
     public func update(recognizedText: String, isFinal: Bool) -> TrackingMatchResult {
+        update(recognizedText: recognizedText, isFinal: isFinal, at: nil)
+    }
+
+    public func update(recognizedText: String, isFinal: Bool, at timestamp: TimeInterval?) -> TrackingMatchResult {
         guard !script.tokens.isEmpty, !phoneticChars.isEmpty else {
             return TrackingMatchResult(
                 tokenIndex: currentTokenIndex,
@@ -96,9 +118,27 @@ public final class ScriptAligner {
             )
         }
 
+        let now = timestamp ?? Date().timeIntervalSinceReferenceDate
+        if let overrideUntil = manualOverrideUntil {
+            if now < overrideUntil {
+                return currentResult(confidence: 0, snippet: snippetAround(tokenIndex: currentTokenIndex), didJump: false)
+            } else {
+                manualOverrideUntil = nil
+            }
+        }
+
         let fullQuery = TextNormalizer.toPhoneticHiragana(recognizedText)
         guard fullQuery.count >= 2 else {
             return currentResult(confidence: 0, snippet: snippetAround(tokenIndex: currentTokenIndex), didJump: false)
+        }
+
+        if !isFinal {
+            if fullQuery == lastNonFinalQuery {
+                return currentResult(confidence: lastMatchConfidence, snippet: snippetAround(tokenIndex: currentTokenIndex), didJump: false)
+            }
+            lastNonFinalQuery = fullQuery
+        } else {
+            lastNonFinalQuery = nil
         }
 
         // 近傍追従には直近22文字、遠方ジャンプ判定には文脈を含む最大44文字を使用
@@ -121,15 +161,17 @@ public final class ScriptAligner {
                 searchStart: localStart,
                 searchEnd: localEnd,
                 anchorCharPos: currentCharPos,
-                applyForwardBias: true
+                applyForwardBias: true,
+                isFinal: isFinal
             ).best
         } else {
             localMatch = nil
         }
 
         let minLocalThreshold: Double = localQuery.count <= 4 ? 0.56 : 0.44
+        let localIsWeakForFinalJump = isFinal && contextQuery.count >= 18 && (localMatch?.rawScore ?? 0) < 0.62
 
-        if let best = localMatch, best.rawScore >= minLocalThreshold {
+        if !localIsWeakForFinalJump, let best = localMatch, best.rawScore >= minLocalThreshold {
             let charDelta = best.endCharOffset - currentCharPos
             let maxSingleStepChars = localQuery.count < 8 ? 42 : 88
 
@@ -177,7 +219,8 @@ public final class ScriptAligner {
                 searchStart: 0,
                 searchEnd: phoneticChars.count,
                 anchorCharPos: currentCharPos,
-                applyForwardBias: false
+                applyForwardBias: false,
+                isFinal: isFinal
             )
 
             let globalThreshold: Double = contextQuery.count >= 22 ? 0.68 : 0.74
@@ -188,9 +231,20 @@ public final class ScriptAligner {
                 let secondBestScore = globalResult.secondBest?.rawScore ?? 0.0
                 let isUniqueEnough = (globalBest.rawScore - secondBestScore) >= minUniquenessMargin
 
-                if isUniqueEnough {
-                    let targetChar = globalBest.endCharOffset
-                    let isStrongFinalMatch = isFinal && contextQuery.count >= 20 && globalBest.rawScore >= 0.84
+                // 重複定型句で拮抗した場合でも、isFinal かつ高スコアで前方候補があればデッドロック解除
+                let tieBrokenCandidate: WindowCandidate?
+                if !isUniqueEnough, isFinal, globalBest.rawScore >= 0.80 {
+                    let contenders = [globalBest, globalResult.secondBest].compactMap { $0 }
+                        .filter { $0.rawScore >= max(0.80, globalBest.rawScore - minUniquenessMargin) && $0.endCharOffset > currentCharPos }
+                    tieBrokenCandidate = contenders.min(by: { $0.endCharOffset < $1.endCharOffset })
+                } else {
+                    tieBrokenCandidate = nil
+                }
+
+                if isUniqueEnough || tieBrokenCandidate != nil {
+                    let chosen = tieBrokenCandidate ?? globalBest
+                    let targetChar = chosen.endCharOffset
+                    let isStrongFinalMatch = isFinal && contextQuery.count >= 18 && chosen.rawScore >= 0.68
 
                     if let pending = pendingJumpCharOffset,
                        targetChar >= pending - 10 && targetChar <= pending + 48 {
@@ -201,14 +255,15 @@ public final class ScriptAligner {
                         pendingJumpConfirmations = 1
                     }
 
-                    if pendingJumpConfirmations >= 2 || isStrongFinalMatch {
+                    if pendingJumpConfirmations >= 2 || isStrongFinalMatch || tieBrokenCandidate != nil {
                         let jumpedToken = tokenIndex(forCharOffset: targetChar)
                         if script.tokens.indices.contains(jumpedToken) {
                             consecutiveLowConfidenceCount = 0
+                            lastMatchConfidence = chosen.rawScore
                             clearPendingJump()
                             applyTokenPosition(jumpedToken)
                             return currentResult(
-                                confidence: min(1.0, globalBest.rawScore),
+                                confidence: min(1.0, chosen.rawScore),
                                 snippet: snippetAround(tokenIndex: jumpedToken),
                                 didJump: true
                             )
@@ -260,6 +315,14 @@ public final class ScriptAligner {
             }
             tokenEndCharOffset[index] = max(start, phoneticChars.count - 1)
         }
+
+        phoneticBigrams.removeAll(keepingCapacity: true)
+        if phoneticChars.count >= 2 {
+            phoneticBigrams.reserveCapacity(phoneticChars.count - 1)
+            for i in 0..<(phoneticChars.count - 1) {
+                phoneticBigrams.append(bigramKey(phoneticChars[i], phoneticChars[i + 1]))
+            }
+        }
     }
 
     private func currentCharOffset() -> Int {
@@ -309,30 +372,49 @@ public final class ScriptAligner {
         searchStart: Int,
         searchEnd: Int,
         anchorCharPos: Int,
-        applyForwardBias: Bool
+        applyForwardBias: Bool,
+        isFinal: Bool = true
     ) -> (best: WindowCandidate?, secondBest: WindowCandidate?) {
         let qLen = query.count
         guard qLen >= 2, searchEnd > searchStart else { return (nil, nil) }
 
         let queryBigrams = buildBigrams(query)
+        let queryBigramSet = Set(queryBigrams.keys)
+        let queryTotal = queryBigrams.values.reduce(0, +)
         let windowLen = min(qLen, searchEnd - searchStart)
-        guard windowLen >= 2 else { return (nil, nil) }
+        guard windowLen >= 2, queryTotal > 0 else { return (nil, nil) }
 
         let maxStart = searchEnd - windowLen
-        let step = (searchEnd - searchStart) > 400 ? 2 : 1
+        let span = searchEnd - searchStart
+        let step = span > 2000 ? 6 : (span > 400 ? 3 : 1)
 
         var best: WindowCandidate?
         var secondBest: WindowCandidate?
 
         var pos = searchStart
         while pos <= maxStart {
+            let upperBoundHits = fastBigramSetHits(querySet: queryBigramSet, start: pos, length: windowLen)
+            if Double(2 * upperBoundHits) / Double(queryTotal + windowLen - 1) < 0.22 {
+                pos += step
+                continue
+            }
+            let dice = diceSimilarityFast(queryBigrams: queryBigrams, queryTotal: queryTotal, start: pos, length: windowLen)
+            if dice < 0.22 {
+                pos += step
+                continue
+            }
+            if !applyForwardBias, let currentBest = best, let currentSecond = secondBest,
+               (dice * 0.50 + 0.50) <= min(currentBest.rawScore, currentSecond.rawScore) {
+                pos += step
+                continue
+            }
             let slice = Array(phoneticChars[pos..<(pos + windowLen)])
-            let dice = diceSimilarity(queryBigrams: queryBigrams, candidate: slice)
             let contiguous = longestCommonSubstringRatio(query: query, candidate: slice)
             let tailBonus = tailOverlapScore(query: query, candidate: slice)
 
-            // 語順を保つ連続一致（contiguous）を組み込み、単語の偶然一致での誤ジャンプを防ぐ
-            let rawScore = min(1.0, dice * 0.50 + contiguous * 0.32 + tailBonus * 0.18)
+            let rawScore: Double = isFinal
+                ? min(1.0, dice * 0.50 + contiguous * 0.32 + tailBonus * 0.18)
+                : min(1.0, dice * 0.54 + contiguous * 0.36 + tailBonus * 0.10)
 
             let endOffset = pos + windowLen - 1
             var biased = rawScore
@@ -371,35 +453,91 @@ public final class ScriptAligner {
             pos += step
         }
 
+        if step > 1, let coarseBest = best {
+            let refineStart = max(searchStart, coarseBest.startCharOffset - step)
+            let refineEnd = min(maxStart, coarseBest.startCharOffset + step)
+            if refineStart <= refineEnd {
+                for rPos in refineStart...refineEnd {
+                    let dice = diceSimilarityFast(queryBigrams: queryBigrams, queryTotal: queryTotal, start: rPos, length: windowLen)
+                    let slice = Array(phoneticChars[rPos..<(rPos + windowLen)])
+                    let contiguous = longestCommonSubstringRatio(query: query, candidate: slice)
+                    let tailBonus = tailOverlapScore(query: query, candidate: slice)
+                    let rawScore: Double = isFinal
+                        ? min(1.0, dice * 0.50 + contiguous * 0.32 + tailBonus * 0.18)
+                        : min(1.0, dice * 0.54 + contiguous * 0.36 + tailBonus * 0.10)
+                    let endOffset = rPos + windowLen - 1
+                    var biased = rawScore
+                    if applyForwardBias {
+                        let delta = endOffset - anchorCharPos
+                        if delta >= 0 && delta <= 45 {
+                            biased += 0.08 * (1.0 - Double(delta) / 45.0)
+                        } else if delta < 0 {
+                            biased -= min(0.12, 0.05 + Double(-delta) / 200.0)
+                        } else {
+                            biased -= min(0.14, Double(delta - 45) / 400.0)
+                        }
+                    }
+                    let refined = WindowCandidate(
+                        startCharOffset: rPos,
+                        endCharOffset: endOffset,
+                        rawScore: rawScore,
+                        biasedScore: biased
+                    )
+                    if refined.biasedScore > best!.biasedScore {
+                        best = refined
+                    }
+                }
+            }
+        }
+
         return (best, secondBest)
     }
 
-    private func buildBigrams(_ chars: [Character]) -> [String: Int] {
-        var counts: [String: Int] = [:]
+    @inline(__always)
+    private func bigramKey(_ a: Character, _ b: Character) -> UInt64 {
+        let va = UInt64(a.unicodeScalars.first?.value ?? 0)
+        let vb = UInt64(b.unicodeScalars.first?.value ?? 0)
+        return (va << 32) | vb
+    }
+
+    private func buildBigrams(_ chars: [Character]) -> [UInt64: Int] {
+        var counts: [UInt64: Int] = [:]
+        counts.reserveCapacity(max(0, chars.count - 1))
         guard chars.count >= 2 else { return counts }
         for i in 0..<(chars.count - 1) {
-            let key = String([chars[i], chars[i + 1]])
-            counts[key, default: 0] += 1
+            counts[bigramKey(chars[i], chars[i + 1]), default: 0] += 1
         }
         return counts
     }
 
-    private func diceSimilarity(queryBigrams: [String: Int], candidate: [Character]) -> Double {
-        guard candidate.count >= 2, !queryBigrams.isEmpty else { return 0 }
-        var remaining = queryBigrams
-        var intersection = 0
-        let candidateCount = candidate.count - 1
-
-        for i in 0..<candidateCount {
-            let key = String([candidate[i], candidate[i + 1]])
-            if let count = remaining[key], count > 0 {
-                intersection += 1
-                remaining[key] = count - 1
+    @inline(__always)
+    private func fastBigramSetHits(querySet: Set<UInt64>, start: Int, length: Int) -> Int {
+        let count = length - 1
+        guard count > 0, start + count <= phoneticBigrams.count else { return 0 }
+        var hits = 0
+        for i in start..<(start + count) {
+            if querySet.contains(phoneticBigrams[i]) {
+                hits += 1
             }
         }
+        return hits
+    }
 
-        let queryTotal = queryBigrams.values.reduce(0, +)
-        guard queryTotal + candidateCount > 0 else { return 0 }
+    private func diceSimilarityFast(queryBigrams: [UInt64: Int], queryTotal: Int, start: Int, length: Int) -> Double {
+        let candidateCount = length - 1
+        guard candidateCount > 0, queryTotal > 0, start + candidateCount <= phoneticBigrams.count else { return 0 }
+        var intersection = 0
+        var seen: [UInt64: Int] = [:]
+        for i in start..<(start + candidateCount) {
+            let key = phoneticBigrams[i]
+            if let allowed = queryBigrams[key] {
+                let used = seen[key] ?? 0
+                if used < allowed {
+                    intersection += 1
+                    seen[key] = used + 1
+                }
+            }
+        }
         return Double(2 * intersection) / Double(queryTotal + candidateCount)
     }
 

@@ -16,15 +16,19 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public let director: PresentationDirectorService
     public let qaStore: QACardStore
     public let pronunciationStore: PronunciationDictionaryStore
+    public let interviewEngine: InterviewCueEngine
+    public let windowPrivacyGuard: WindowPrivacyGuard
 
     public var activeEngineTag: String {
-        asrCoordinator.activeStatusTag
+        if settings.strictOnDeviceMode { return "APPLE ON-DEVICE ONLY" }
+        return asrCoordinator.activeStatusTag
     }
 
     @Published public var currentTitle: String = ""
     @Published public var rawScript: String = ""
     @Published public var parsedScript: ParsedScript = .empty
     @Published public private(set) var scriptRevision: Int = 0
+    @Published public private(set) var interviewRevision: Int = 0
     @Published public var currentTokenIndex: Int = 0
     @Published public var currentSentenceIndex: Int = 0
     @Published public var matchConfidence: Double = 0
@@ -97,9 +101,12 @@ public final class ScriptTrackerViewModel: ObservableObject {
         displayMonitor: DisplayMirroringMonitor? = nil,
         director: PresentationDirectorService? = nil,
         qaStore: QACardStore? = nil,
-        pronunciationStore: PronunciationDictionaryStore? = nil
+        pronunciationStore: PronunciationDictionaryStore? = nil,
+        interviewEngine: InterviewCueEngine? = nil,
+        windowPrivacyGuard: WindowPrivacyGuard? = nil
     ) {
-        self.settings = settings ?? AppSettings()
+        let resolvedSettings = settings ?? AppSettings()
+        self.settings = resolvedSettings
         self.speechService = speechService ?? SpeechRecognitionService()
         self.library = library ?? ScriptLibraryStore()
         self.rehearsalHistory = rehearsalHistory ?? RehearsalHistoryStore()
@@ -109,6 +116,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
         self.director = director ?? PresentationDirectorService()
         self.qaStore = qaStore ?? QACardStore()
         self.pronunciationStore = pronunciationStore ?? PronunciationDictionaryStore()
+        self.interviewEngine = interviewEngine ?? InterviewCueEngine()
+        self.windowPrivacyGuard = windowPrivacyGuard ?? WindowPrivacyGuard(enabled: resolvedSettings.hideAllWindowsFromCapture)
 
         if let initial = self.library.selectedScript ?? self.library.sortedItems.first {
             loadLibraryItemIntoEditor(initial)
@@ -282,7 +291,12 @@ public final class ScriptTrackerViewModel: ObservableObject {
 
     private func handleTranscriptUpdate(recognizedText: String, isFinal: Bool) {
         recognizedTail = String(recognizedText.suffix(60))
-        let result = aligner.update(recognizedText: recognizedText, isFinal: isFinal)
+        let now = Date().timeIntervalSinceReferenceDate
+        if settings.isInterviewCueMode {
+            _ = interviewEngine.ingest(transcript: recognizedText, isFinal: isFinal, at: now)
+            interviewRevision &+= 1
+        }
+        let result = aligner.update(recognizedText: recognizedText, isFinal: isFinal, at: now)
         applyMatchResult(result)
     }
 
@@ -306,13 +320,113 @@ public final class ScriptTrackerViewModel: ObservableObject {
 
     private func bindDirector() {
         director.onToggleListening = { [weak self] in self?.toggleListening() }
-        director.onNextSentence = { [weak self] in self?.nextSentence() }
-        director.onPreviousSentence = { [weak self] in self?.previousSentence() }
+        director.onNextSentence = { [weak self] in self?.manualStepForward() }
+        director.onPreviousSentence = { [weak self] in self?.manualStepBackward() }
         director.onJumpToNextSlideCue = { [weak self] in self?.jumpToNextSlideCue() }
         director.onToggleQADrawer = { [weak self] in self?.isShowingQADrawer.toggle() }
+        director.onTogglePanicHideHUD = { [weak self] in self?.toggleOverlay() }
+        director.onManualStepForward = { [weak self] in self?.manualStepForward() }
+        director.onManualStepBackward = { [weak self] in self?.manualStepBackward() }
+        director.onManualSpaceAction = { [weak self] in self?.manualSpaceAction() }
+        director.onManualUndoAction = { [weak self] in self?.undoLastInterviewCheckout() }
+        director.isManualFallbackEnabled = { [weak self] in
+            guard let self else { return false }
+            return !self.isEditing
+        }
+        director.startLocalMonitoring()
         if director.isAccessibilityTrusted {
             director.startGlobalMonitoring()
         }
+
+        settings.$hideAllWindowsFromCapture
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.windowPrivacyGuard.setProtectionEnabled(enabled)
+            }
+            .store(in: &cancellables)
+    }
+
+    public func setInterviewCueMode(_ enabled: Bool) {
+        settings.isInterviewCueMode = enabled
+        if enabled {
+            settings.strictOnDeviceMode = true
+            let parsed = InterviewCueParser.parseDecks(from: rawScript)
+            if !parsed.isEmpty {
+                interviewEngine.loadDecks(parsed)
+            }
+            interviewRevision &+= 1
+            if !isFloatingOverlayVisible {
+                setOverlayVisible(true)
+            }
+            showToast("要点キューモード（オンデバイス限定）を有効にしました", icon: "checklist.checked", tint: StudioPalette.signalEmerald)
+        } else {
+            showToast("通常プロンプターHUDへ切り替えました", icon: "text.alignleft")
+        }
+    }
+
+    public func toggleInterviewCueItem(at index: Int) {
+        interviewEngine.toggleItem(at: index, at: Date().timeIntervalSinceReferenceDate)
+        interviewRevision &+= 1
+    }
+
+    public func undoLastInterviewCheckout() {
+        if interviewEngine.undoLastManualOrAutoCheckout(at: Date().timeIntervalSinceReferenceDate) {
+            interviewRevision &+= 1
+            showToast("直前のチェックアウトを取り消しました", icon: "arrow.uturn.backward")
+        }
+    }
+
+    public func selectPreviousInterviewDeck() {
+        interviewEngine.previousDeck()
+        interviewRevision &+= 1
+    }
+
+    public func selectNextInterviewDeck() {
+        interviewEngine.nextDeck()
+        interviewRevision &+= 1
+    }
+
+    public func resetCurrentInterviewDeck() {
+        interviewEngine.resetActiveDeck()
+        interviewRevision &+= 1
+    }
+
+    public func manualStepForward() {
+        let now = Date().timeIntervalSinceReferenceDate
+        if settings.isInterviewCueMode {
+            interviewEngine.moveFocus(by: 1, at: now)
+            interviewRevision &+= 1
+        } else {
+            aligner.registerManualOverride(until: now + 2.0)
+            nextSentence()
+        }
+    }
+
+    public func manualStepBackward() {
+        let now = Date().timeIntervalSinceReferenceDate
+        if settings.isInterviewCueMode {
+            interviewEngine.moveFocus(by: -1, at: now)
+            interviewRevision &+= 1
+        } else {
+            aligner.registerManualOverride(until: now + 2.0)
+            previousSentence()
+        }
+    }
+
+    public func manualSpaceAction() {
+        let now = Date().timeIntervalSinceReferenceDate
+        if settings.isInterviewCueMode {
+            interviewEngine.toggleFocusedItem(at: now)
+            interviewRevision &+= 1
+        } else {
+            toggleListening()
+        }
+    }
+
+    public func purgeAllEphemeralSpeechCaches() {
+        recognizedTail = ""
+        speechService.purgeEphemeralCache()
     }
 
     public func jumpToNextSlideCue() {
@@ -664,11 +778,23 @@ public final class ScriptTrackerViewModel: ObservableObject {
         switch trackingState {
         case .listening, .requestingPermission:
             speechService.pause()
+            recognizedTail = ""
         case .idle, .paused, .error:
             errorMessage = nil
             if isEditing {
                 saveCurrentScript()
                 isEditing = false
+            }
+            if settings.strictOnDeviceMode {
+                self.speechService.start(
+                    language: self.settings.language,
+                    preferOnDevice: true,
+                    engine: .appleSpeech,
+                    cohereConfig: nil,
+                    autoFallbackToAppleSpeech: false,
+                    strictOnDeviceOnly: true
+                )
+                return
             }
             trackingState = .requestingPermission
             Task { [weak self] in
@@ -687,7 +813,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
                         preferOnDevice: self.settings.preferOnDevice,
                         engine: .appleSpeech,
                         cohereConfig: nil,
-                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech,
+                        strictOnDeviceOnly: false
                     )
                 case .cohereLocal(let cfg):
                     self.speechService.start(
@@ -695,7 +822,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
                         preferOnDevice: self.settings.preferOnDevice,
                         engine: .cohereNanoLocal,
                         cohereConfig: cfg,
-                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech,
+                        strictOnDeviceOnly: false
                     )
                 case .cohereAPI(let cfg, _):
                     self.speechService.start(
@@ -703,7 +831,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
                         preferOnDevice: self.settings.preferOnDevice,
                         engine: .cohereAPI,
                         cohereConfig: cfg,
-                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech,
+                        strictOnDeviceOnly: false
                     )
                 }
             }
@@ -713,6 +842,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public func stopListening() {
         if isDemoRunning { stopDemo() }
         speechService.stop()
+        recognizedTail = ""
     }
 
     public func recordRehearsalAndReset() {

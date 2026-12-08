@@ -6,6 +6,7 @@ import Foundation
 public enum HUDPlacementPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case standard = "標準 (780×248)"
     case cameraNotchLock = "ノッチ直下・視線ロック (460×172)"
+    case interviewNotchMinimal = "要点キュー・カメラ直下 (360×188)"
     case compact = "コンパクト (600×208)"
 
     public var id: String { rawValue }
@@ -14,13 +15,14 @@ public enum HUDPlacementPreset: String, CaseIterable, Identifiable, Codable, Sen
         switch self {
         case .standard: return NSSize(width: 780, height: 248)
         case .cameraNotchLock: return NSSize(width: 460, height: 172)
+        case .interviewNotchMinimal: return NSSize(width: 360, height: 188)
         case .compact: return NSSize(width: 600, height: 208)
         }
     }
 
     public var recommendedMaxCharsPerLine: Int {
         switch self {
-        case .cameraNotchLock: return 16
+        case .cameraNotchLock, .interviewNotchMinimal: return 16
         case .standard, .compact: return 22
         }
     }
@@ -78,7 +80,7 @@ public final class DisplayMirroringMonitor: ObservableObject {
         let idealCenterX: CGFloat
 
         switch preset {
-        case .cameraNotchLock:
+        case .cameraNotchLock, .interviewNotchMinimal:
             topMargin = 4
             idealCenterX = targetScreen.frame.midX
         case .standard:

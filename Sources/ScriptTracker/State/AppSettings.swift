@@ -33,6 +33,10 @@ public final class AppSettings: ObservableObject {
         static let recordingRetentionPolicy: RecordingRetentionPolicy = .keepSevenDays
         static let hudPlacementPreset: HUDPlacementPreset = .standard
         static let autoAdvanceSlidesOnCue: Bool = false
+        static let strictOnDeviceMode: Bool = false
+        static let isInterviewCueMode: Bool = false
+        static let hudClickThroughEnabled: Bool = false
+        static let hideAllWindowsFromCapture: Bool = true
     }
 
     private enum Keys {
@@ -59,6 +63,10 @@ public final class AppSettings: ObservableObject {
         static let recordingRetentionPolicy = "scriptTracker.settings.recordingRetentionPolicy"
         static let hudPlacementPreset = "scriptTracker.settings.hudPlacementPreset"
         static let autoAdvanceSlidesOnCue = "scriptTracker.settings.autoAdvanceSlidesOnCue"
+        static let strictOnDeviceMode = "scriptTracker.settings.strictOnDeviceMode"
+        static let isInterviewCueMode = "scriptTracker.settings.isInterviewCueMode"
+        static let hudClickThroughEnabled = "scriptTracker.settings.hudClickThroughEnabled"
+        static let hideAllWindowsFromCapture = "scriptTracker.settings.hideAllWindowsFromCapture"
     }
 
     private let userDefaults: UserDefaults
@@ -237,6 +245,34 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var strictOnDeviceMode: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(strictOnDeviceMode, forKey: Keys.strictOnDeviceMode)
+        }
+    }
+
+    @Published public var isInterviewCueMode: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(isInterviewCueMode, forKey: Keys.isInterviewCueMode)
+        }
+    }
+
+    @Published public var hudClickThroughEnabled: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(hudClickThroughEnabled, forKey: Keys.hudClickThroughEnabled)
+        }
+    }
+
+    @Published public var hideAllWindowsFromCapture: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(hideAllWindowsFromCapture, forKey: Keys.hideAllWindowsFromCapture)
+        }
+    }
+
     public var localCohereEndpointURL: URL? {
         var components = URLComponents()
         components.scheme = "http"
@@ -292,6 +328,10 @@ public final class AppSettings: ObservableObject {
         self.hudPlacementPreset = userDefaults.string(forKey: Keys.hudPlacementPreset)
             .flatMap(HUDPlacementPreset.init(rawValue:)) ?? Defaults.hudPlacementPreset
         self.autoAdvanceSlidesOnCue = (userDefaults.object(forKey: Keys.autoAdvanceSlidesOnCue) as? Bool) ?? Defaults.autoAdvanceSlidesOnCue
+        self.strictOnDeviceMode = (userDefaults.object(forKey: Keys.strictOnDeviceMode) as? Bool) ?? Defaults.strictOnDeviceMode
+        self.isInterviewCueMode = (userDefaults.object(forKey: Keys.isInterviewCueMode) as? Bool) ?? Defaults.isInterviewCueMode
+        self.hudClickThroughEnabled = (userDefaults.object(forKey: Keys.hudClickThroughEnabled) as? Bool) ?? Defaults.hudClickThroughEnabled
+        self.hideAllWindowsFromCapture = (userDefaults.object(forKey: Keys.hideAllWindowsFromCapture) as? Bool) ?? Defaults.hideAllWindowsFromCapture
 
         self.isRestoring = false
     }
@@ -319,6 +359,10 @@ public final class AppSettings: ObservableObject {
         recordingRetentionPolicy = Defaults.recordingRetentionPolicy
         hudPlacementPreset = Defaults.hudPlacementPreset
         autoAdvanceSlidesOnCue = Defaults.autoAdvanceSlidesOnCue
+        strictOnDeviceMode = Defaults.strictOnDeviceMode
+        isInterviewCueMode = Defaults.isInterviewCueMode
+        hudClickThroughEnabled = Defaults.hudClickThroughEnabled
+        hideAllWindowsFromCapture = Defaults.hideAllWindowsFromCapture
     }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import AVFoundation
 import Speech
@@ -29,11 +30,13 @@ public final class SpeechRecognitionService: ObservableObject {
 
     private var currentLanguage: ScriptLanguage = .japanese
     private var preferOnDevice: Bool = false
+    private var strictOnDeviceOnly: Bool = false
     private var currentEngine: SpeechEngineType = .appleSpeech
     private var activeCohereConfig: CohereTranscribeConfig?
     private var autoFallbackToAppleSpeech: Bool = true
     private var didTriggerRuntimeFallback: Bool = false
     private var isTapInstalled: Bool = false
+    private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
 
     private var taskGeneration: UInt64 = 0
     private var startFlowToken: UUID?
@@ -48,8 +51,20 @@ public final class SpeechRecognitionService: ObservableObject {
     private let slidingAudioBuffer = SlidingAudioWindowBuffer(windowSeconds: 3.2)
     private let cohereClient = CohereTranscribeClient()
 
+    private static let strictOnDeviceUnavailableMessage =
+        "オンデバイス音声認識モデルが未導入のため開始できません。システム設定 > キーボード > 音声入力 でオフラインモデルを有効にするか、矢印キー/Spaceの手動介入モードを使用してください。"
+
     public init() {
         configureRecognizer(for: currentLanguage)
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stop()
+            }
+        }
     }
 
     deinit {
@@ -60,6 +75,10 @@ public final class SpeechRecognitionService: ObservableObject {
         if let observer = configChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+        }
+        slidingAudioBuffer.reset()
     }
 
     public func start(
@@ -67,19 +86,28 @@ public final class SpeechRecognitionService: ObservableObject {
         preferOnDevice: Bool,
         engine: SpeechEngineType = .appleSpeech,
         cohereConfig: CohereTranscribeConfig? = nil,
-        autoFallbackToAppleSpeech: Bool = true
+        autoFallbackToAppleSpeech: Bool = true,
+        strictOnDeviceOnly: Bool = false
     ) {
         self.currentLanguage = language
-        self.preferOnDevice = preferOnDevice
-        self.currentEngine = engine
-        self.activeCohereConfig = cohereConfig
-        self.autoFallbackToAppleSpeech = autoFallbackToAppleSpeech
+        self.strictOnDeviceOnly = strictOnDeviceOnly
+        self.preferOnDevice = strictOnDeviceOnly ? true : preferOnDevice
+        self.currentEngine = strictOnDeviceOnly ? .appleSpeech : engine
+        self.activeCohereConfig = strictOnDeviceOnly ? nil : cohereConfig
+        self.autoFallbackToAppleSpeech = strictOnDeviceOnly ? false : autoFallbackToAppleSpeech
         self.didTriggerRuntimeFallback = false
         self.errorMessage = nil
         self.consecutiveHardErrorCount = 0
 
         cleanupResources()
         configureRecognizer(for: language)
+
+        if strictOnDeviceOnly {
+            guard let recognizer = speechRecognizer, recognizer.supportsOnDeviceRecognition else {
+                fail(with: Self.strictOnDeviceUnavailableMessage)
+                return
+            }
+        }
 
         let flowToken = UUID()
         self.startFlowToken = flowToken
@@ -94,15 +122,21 @@ public final class SpeechRecognitionService: ObservableObject {
     public func pause() {
         startFlowToken = nil
         cleanupResources()
-        audioLevel = 0
+        purgeEphemeralCache()
         state = .paused
     }
 
     public func stop() {
         startFlowToken = nil
         cleanupResources()
-        audioLevel = 0
+        purgeEphemeralCache()
         state = .idle
+    }
+
+    public func purgeEphemeralCache() {
+        latestTranscript = ""
+        audioLevel = 0
+        slidingAudioBuffer.reset()
     }
 
     public func updateLanguage(_ language: ScriptLanguage) {
@@ -372,9 +406,16 @@ public final class SpeechRecognitionService: ObservableObject {
 
         cancelRecognitionTaskOnly()
 
+        if strictOnDeviceOnly && !recognizer.supportsOnDeviceRecognition {
+            fail(with: Self.strictOnDeviceUnavailableMessage)
+            return
+        }
+
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if preferOnDevice && recognizer.supportsOnDeviceRecognition {
+        if strictOnDeviceOnly {
+            request.requiresOnDeviceRecognition = true
+        } else if preferOnDevice && recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
         if #available(macOS 13.0, *) {
@@ -524,8 +565,8 @@ public final class SpeechRecognitionService: ObservableObject {
     }
 
     private func fail(with message: String) {
+        purgeEphemeralCache()
         errorMessage = message
-        audioLevel = 0
         state = .error(message)
     }
 

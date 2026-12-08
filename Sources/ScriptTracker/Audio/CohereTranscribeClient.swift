@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 import os
 
@@ -87,7 +88,11 @@ public final class SlidingAudioWindowBuffer: @unchecked Sendable {
 
     public func reset() {
         lock.withLock { state in
-            state.samples.removeAll(keepingCapacity: true)
+            state.samples.withUnsafeMutableBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress, rawBuffer.count > 0 else { return }
+                _ = memset_s(base, rawBuffer.count, 0, rawBuffer.count)
+            }
+            state.samples.removeAll(keepingCapacity: false)
             state.newSamplesSinceSnapshot = 0
             state.peakSinceSnapshot = 0
         }

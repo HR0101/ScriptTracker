@@ -233,6 +233,10 @@ public struct SettingsPopoverView: View {
                 // LEDロッカースイッチ群
                 VStack(alignment: .leading, spacing: 6) {
                     StudioSectionLabel("BEHAVIOR")
+                    Toggle("要点キューモード（カメラ直下ミニマルHUD）", isOn: $settings.isInterviewCueMode)
+                    Toggle("オンデバイス音声認識を強制（外部送信遮断）", isOn: $settings.strictOnDeviceMode)
+                    Toggle("全ウィンドウを画面共有・録画から非表示", isOn: $settings.hideAllWindowsFromCapture)
+                    Toggle("HUD クリック透過（背後UIの操作を優先）", isOn: $settings.hudClickThroughEnabled)
                     Toggle("自動スクロール（中央固定）", isOn: $settings.autoScrollEnabled)
                     Toggle("[スライド切替] キューでスライド自動送り", isOn: $settings.autoAdvanceSlidesOnCue)
                     Toggle("オンデバイス音声認識を優先 (Apple)", isOn: $settings.preferOnDevice)

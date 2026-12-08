@@ -4,9 +4,20 @@
   <img src="Resources/AppIcon_1024.png" width="128" height="128" alt="ScriptTracker App Icon" />
 </p>
 
-**ScriptTracker** は、発表中の発話をリアルタイムに聞き取り、**いま原稿のどこを読んでいるか**を改行ズレゼロのトークン単位ハイライトと自動スクロールで追従表示する、ネイティブ macOS テレプロンプターアプリです。
+> `macOS 14+` | `Pure Swift` | `Zero Dependencies` | `MIT License` | `20+ Edge-Case Tests`
 
-外部パッケージ依存ゼロ（Pure Swift / SwiftUI / AppKit / AVFoundation / Speech）で構成されており、**Apple 純正音声認識** と **Cohere Transcribe 2.0 Nano (450M) / 2.0 (2B)** のハイブリッド ASR アーキテクチャ、**オフライン Pure-SwiftUI TeX 数式レンダリング**、**録音→全文文字起こし** を統合しています。
+**ScriptTracker** は、発表・登壇・オンライン面談中の発話をリアルタイムに聞き取り、**いま原稿のどこを読んでいるか**を改行ズレゼロのトークン単位ハイライトと自動スクロールで追従表示する、ネイティブ macOS テレプロンプター＆構造化メモ補助アプリです。
+
+外部パッケージ依存ゼロ（Pure Swift / SwiftUI / AppKit / AVFoundation / Speech）で構成されており、**Apple 純正音声認識** と **Cohere Transcribe 2.0 Nano (450M) / 2.0 (2B)** のハイブリッド ASR アーキテクチャ、**Keyword Cue Mode（要点キューモード）**、**オフライン Pure-SwiftUI TeX 数式レンダリング**、**ディスクストリーミング長時間録音→全文文字起こし** を統合しています。
+
+## Keyword Cue Mode & Presenter-Only Overlay
+
+- **Keyword Cue Mode（要点キューモード・`⌘⇧K`）**: 全文棒読みではなく、STAR法（`[S]` `[T]` `[A]` `[R]`）・定量数値（`[#]`）・逆質問メモ（`[?]`）の要点3〜5個だけをカメラ直下（幅 360pt）のミニマル HUD に表示。発話した項目から位置固定のまま静かにチェックアウトされます。
+- **Presenter-Only Overlay（全ウィンドウ画面共有非映り込み）**: `WindowPrivacyGuard` により、HUD だけでなくメインウィンドウ・シート・設定画面を含む全 `NSWindow` へ `sharingType = .none` と `isRestorable = false` を一元適用し、`CGWindowListCopyWindowInfo` で WindowServer 側の除外状態を実測検証します。
+- **On-Device Forced & Ephemeral Session**: 厳格オンデバイスモードでは `requiresOnDeviceRecognition = true` を Fail-Closed で強制し、停止・一時停止・スリープ・終了時に音声リングバッファを `memset_s` でゼロ埋め破棄します。
+- **Instant Manual Override**: 音声認識が詰まった瞬間でも、アクティブ時は `Space` / `↑↓←→` / `⌫`（Undo）、非アクティブ時は `⌥⌘Space / ↓ / → / ← / Q / H（パニックハイド）` で即座に手動介入でき、介入後 2.0 秒間はスナップバックを防止します。
+
+> **Non-Goals（意図的に実装しないこと）**: ScriptTracker は発表者自身が準備した構成メモを補助するテレプロンプターです。LLM によるリアルタイム回答生成は行わず、外部クラウドへの音声送信もデフォルトで完全に遮断します（[SECURITY.md](SECURITY.md) / [Demo Recording Guide](docs/DEMO_RECORDING_GUIDE.md)）。
 
 ---
 
@@ -171,13 +182,30 @@ open build/ScriptTracker.app
 
 ### テスト実行
 
+モックテストハーネス（`VirtualClock` + `MockSpeechStreamHarness`）による言い直し・スキップ・同音異義語・ノイズ混入・数値境界・10,000文字超長文スクロール・手動クールダウンの **20件の異常系・境界値テスト** を収録しています。
+
 ```bash
+# 発話追従・要点キュー 異常系20件テスト（Command Line Tools 単体で本番ソースを直接検証）
+swift scripts/test_alignment_and_interview.swift
+
 # セキュリティ検証・タイムアウト分離・サーキットブレーカー・フォールバックテスト
 swift scripts/test_cohere_resilience.swift
 
-# SwiftPM テスト
+# SwiftPM テスト（Xcode / GitHub Actions macOS CI）
 swift test
 ```
+
+### Start Reading Here（レビュアー向け主要ファイルガイド）
+
+| 注目ポイント | ファイル | 設計上の見どころ |
+| :--- | :--- | :--- |
+| **発話追従アルゴリズム** | `Sources/ScriptTracker/Engine/ScriptAligner.swift` | ひらがな読み正規化 + 順序保存 LCS/Dice + 重複定型句タイブレーク + 手動クールダウン |
+| **要点キューエンジン** | `Sources/ScriptTracker/Engine/InterviewCueEngine.swift` | STAR法・数値境界一致・同音異義語ガード・`partial → tentative → final` ヒステリシス |
+| **全ウィンドウ画面共有保護** | `Sources/ScriptTracker/System/WindowPrivacyGuard.swift` | 全 `NSWindow` + `childWindows` への `sharingType = .none` 一元適用と WindowServer 実測検証 |
+| **オンデバイス強制 & キャッシュ破棄** | `Sources/ScriptTracker/Audio/SpeechRecognitionService.swift` | Fail-Closed オンデバイス強制、`memset_s` ゼロ埋め破棄、Swift 6 Concurrency 準拠タップ隔離 |
+| **モックテストハーネス (20件)** | `Tests/ScriptTrackerTests/ScriptAlignerEdgeCaseTests.swift` | `VirtualClock` と `partial/revision/final` ストリームによる決定論的異常系テスト |
+
+*(デモGIF・動画の収録手順は [docs/DEMO_RECORDING_GUIDE.md](docs/DEMO_RECORDING_GUIDE.md) を参照してください。)*
 
 ### Cohere Transcribe 2.0 Nano ローカル推論を使う場合（任意）
 

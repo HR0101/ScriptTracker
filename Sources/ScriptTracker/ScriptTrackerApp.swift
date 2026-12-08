@@ -51,6 +51,7 @@ struct ScriptTrackerApp: App {
                         didConfigureASRLifecycle = true
                         let vm = viewModel
                         appDelegate.onWillTerminate = { [weak vm] in
+                            vm?.purgeAllEphemeralSpeechCaches()
                             vm?.asrCoordinator.serverManager.stopSynchronously()
                         }
                         vm.asrCoordinator.prewarmIfNeeded(settings: settings)
@@ -172,6 +173,11 @@ struct ScriptTrackerApp: App {
                     viewModel.isShowingQADrawer.toggle()
                 }
                 .keyboardShortcut("q", modifiers: [.command, .shift])
+
+                Button(settings.isInterviewCueMode ? "通常プロンプターHUDへ切替" : "要点キューモード（カメラ直下）") {
+                    viewModel.setInterviewCueMode(!settings.isInterviewCueMode)
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
             }
         }
     }
@@ -191,7 +197,9 @@ private final class OverlayCoordinator {
             guard let self, let viewModel, let settings else { return }
             if visible {
                 self.controller.show(viewModel: viewModel, settings: settings)
-                self.controller.applyPreset(settings.hudPlacementPreset)
+                let preset: HUDPlacementPreset = settings.isInterviewCueMode ? .interviewNotchMinimal : settings.hudPlacementPreset
+                self.controller.applyPreset(preset)
+                viewModel.windowPrivacyGuard.enforceAllAppWindows()
             } else {
                 self.controller.hide(notify: false)
             }
@@ -202,8 +210,9 @@ private final class OverlayCoordinator {
             if !viewModel.isFloatingOverlayVisible {
                 viewModel.setOverlayVisible(true)
             }
-            self.controller.applyPreset(.cameraNotchLock)
-            settings.hudPlacementPreset = .cameraNotchLock
+            let preset: HUDPlacementPreset = settings.isInterviewCueMode ? .interviewNotchMinimal : .cameraNotchLock
+            self.controller.applyPreset(preset)
+            settings.hudPlacementPreset = preset
         }
 
         viewModel.displayMonitor.onScreenParametersChanged = { [weak self] in
@@ -222,6 +231,23 @@ private final class OverlayCoordinator {
             .receive(on: RunLoop.main)
             .sink { [weak self] preset in
                 self?.controller.applyPreset(preset)
+            }
+            .store(in: &cancellables)
+
+        settings.$isInterviewCueMode
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak viewModel, weak settings] _ in
+                guard let self, let viewModel, let settings else { return }
+                self.controller.refreshContent(viewModel: viewModel, settings: settings)
+            }
+            .store(in: &cancellables)
+
+        settings.$hudClickThroughEnabled
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.controller.updateClickThrough(enabled)
             }
             .store(in: &cancellables)
     }

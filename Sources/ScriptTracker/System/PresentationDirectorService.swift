@@ -7,6 +7,7 @@ import os
 @MainActor
 public final class PresentationDirectorService: ObservableObject {
     @Published public private(set) var isGlobalMonitorActive: Bool = false
+    @Published public private(set) var isLocalMonitorActive: Bool = false
     @Published public private(set) var isAccessibilityTrusted: Bool = false
     @Published public private(set) var lastTriggeredAction: String?
 
@@ -15,17 +16,26 @@ public final class PresentationDirectorService: ObservableObject {
     public var onPreviousSentence: (() -> Void)?
     public var onJumpToNextSlideCue: (() -> Void)?
     public var onToggleQADrawer: (() -> Void)?
+    public var onTogglePanicHideHUD: (() -> Void)?
+    public var onManualStepForward: (() -> Void)?
+    public var onManualStepBackward: (() -> Void)?
+    public var onManualSpaceAction: (() -> Void)?
+    public var onManualUndoAction: (() -> Void)?
+    public var isManualFallbackEnabled: (() -> Bool)?
 
     private struct MonitorTokenBox: @unchecked Sendable {
         let token: Any
     }
 
     private enum HotkeyCode {
-        static let space: UInt16 = 49
-        static let downArrow: UInt16 = 125
-        static let rightArrow: UInt16 = 124
-        static let leftArrow: UInt16 = 123
+        static let keyH: UInt16 = 4
         static let keyQ: UInt16 = 12
+        static let space: UInt16 = 49
+        static let backspace: UInt16 = 51
+        static let leftArrow: UInt16 = 123
+        static let rightArrow: UInt16 = 124
+        static let downArrow: UInt16 = 125
+        static let upArrow: UInt16 = 126
     }
 
     private enum PresentationApp: String, Sendable {
@@ -74,6 +84,7 @@ public final class PresentationDirectorService: ObservableObject {
     private static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
     private nonisolated let monitorStorage = OSAllocatedUnfairLock<MonitorTokenBox?>(initialState: nil)
+    private nonisolated let localMonitorStorage = OSAllocatedUnfairLock<MonitorTokenBox?>(initialState: nil)
     private nonisolated let pendingSlideTaskStorage = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     private let scriptExecutor = SlideScriptExecutor()
@@ -89,25 +100,24 @@ public final class PresentationDirectorService: ObservableObject {
 
     deinit {
         let monitorBox = monitorStorage.withLock { current -> MonitorTokenBox? in
-            let existing = current
-            current = nil
-            return existing
+            let existing = current; current = nil; return existing
+        }
+        let localBox = localMonitorStorage.withLock { current -> MonitorTokenBox? in
+            let existing = current; current = nil; return existing
         }
         let pendingTask = pendingSlideTaskStorage.withLock { current -> Task<Void, Never>? in
-            let existing = current
-            current = nil
-            return existing
+            let existing = current; current = nil; return existing
         }
         pendingTask?.cancel()
 
-        if let monitorBox {
-            if Thread.isMainThread {
-                NSEvent.removeMonitor(monitorBox.token)
-            } else {
-                DispatchQueue.main.async {
-                    NSEvent.removeMonitor(monitorBox.token)
-                }
-            }
+        let removeMonitors = {
+            if let monitorBox { NSEvent.removeMonitor(monitorBox.token) }
+            if let localBox { NSEvent.removeMonitor(localBox.token) }
+        }
+        if Thread.isMainThread {
+            removeMonitors()
+        } else {
+            DispatchQueue.main.async { removeMonitors() }
         }
     }
 
@@ -167,6 +177,89 @@ public final class PresentationDirectorService: ObservableObject {
         isGlobalMonitorActive = false
     }
 
+    public func startLocalMonitoring() {
+        let alreadyActive = localMonitorStorage.withLock { $0 != nil }
+        if alreadyActive {
+            isLocalMonitorActive = true
+            return
+        }
+        guard let token = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return event }
+                return self.handleLocalKeyDown(event)
+            }
+        }) else {
+            isLocalMonitorActive = false
+            return
+        }
+        localMonitorStorage.withLock { $0 = MonitorTokenBox(token: token) }
+        isLocalMonitorActive = true
+    }
+
+    public func stopLocalMonitoring() {
+        let localBox = localMonitorStorage.withLock { current -> MonitorTokenBox? in
+            let existing = current
+            current = nil
+            return existing
+        }
+        if let localBox {
+            NSEvent.removeMonitor(localBox.token)
+        }
+        isLocalMonitorActive = false
+    }
+
+    private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
+        let mods = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .intersection(Self.relevantModifiers)
+
+        if mods == [.option, .command], event.keyCode == HotkeyCode.keyH {
+            guard let onTogglePanicHideHUD else { return event }
+            lastTriggeredAction = "HUD パニック非表示/復帰 (⌥⌘H)"
+            onTogglePanicHideHUD()
+            return nil
+        }
+
+        guard mods.isEmpty else { return event }
+        if let isManualFallbackEnabled, !isManualFallbackEnabled() {
+            return event
+        }
+        guard !isEditingTextInput() else { return event }
+
+        switch event.keyCode {
+        case HotkeyCode.downArrow, HotkeyCode.rightArrow:
+            guard let onManualStepForward else { return event }
+            lastTriggeredAction = "手動送り (↓/→)"
+            onManualStepForward()
+            return nil
+        case HotkeyCode.upArrow, HotkeyCode.leftArrow:
+            guard let onManualStepBackward else { return event }
+            lastTriggeredAction = "手動戻し (↑/←)"
+            onManualStepBackward()
+            return nil
+        case HotkeyCode.space:
+            guard let onManualSpaceAction else { return event }
+            lastTriggeredAction = "手動チェック/トグル (Space)"
+            onManualSpaceAction()
+            return nil
+        case HotkeyCode.backspace:
+            guard let onManualUndoAction else { return event }
+            lastTriggeredAction = "手動Undo (⌫)"
+            onManualUndoAction()
+            return nil
+        default:
+            return event
+        }
+    }
+
+    private func isEditingTextInput() -> Bool {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+        if let textView = responder as? NSTextView {
+            return textView.isEditable || textView.hasMarkedText()
+        }
+        return responder is NSText
+    }
+
     private func handleGlobalKeyDown(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) {
         let pressedModifiers = modifierFlags
             .intersection(.deviceIndependentFlagsMask)
@@ -190,6 +283,9 @@ public final class PresentationDirectorService: ObservableObject {
         case HotkeyCode.keyQ:
             lastTriggeredAction = "Q&Aドロワー切替 (⌥⌘Q)"
             onToggleQADrawer?()
+        case HotkeyCode.keyH:
+            lastTriggeredAction = "HUD パニック非表示/復帰 (⌥⌘H)"
+            onTogglePanicHideHUD?()
         default:
             break
         }

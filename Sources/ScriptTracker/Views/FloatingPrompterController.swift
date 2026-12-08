@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 public final class FloatingPrompterController {
     private var panel: NSPanel?
-    private var hostingView: NSHostingView<FloatingPrompterHUDView>?
+    private var hostingView: NSHostingView<AnyView>?
     private var panelDelegate: PanelDelegate?
     private var isHiding: Bool = false
 
@@ -14,13 +14,7 @@ public final class FloatingPrompterController {
     public init() {}
 
     public func show(viewModel: ScriptTrackerViewModel, settings: AppSettings) {
-        let rootView = FloatingPrompterHUDView(
-            viewModel: viewModel,
-            settings: settings,
-            onClose: { [weak self] in
-                self?.hide(notify: true)
-            }
-        )
+        let rootView = makeRootView(viewModel: viewModel, settings: settings)
 
         if let existingPanel = panel {
             if let existingHosting = hostingView {
@@ -43,14 +37,16 @@ public final class FloatingPrompterController {
             defer: false
         )
 
-        newPanel.level = .floating
-        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        newPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         newPanel.hidesOnDeactivate = false
         newPanel.isFloatingPanel = true
         newPanel.becomesKeyOnlyIfNeeded = true
         newPanel.isReleasedWhenClosed = false
+        newPanel.isRestorable = false
         // Zoom / Meet の画面共有や録画にカンペHUDが映り込まないよう保護
-        newPanel.sharingType = .none
+        newPanel.sharingType = settings.hideAllWindowsFromCapture ? .none : .readOnly
+        newPanel.ignoresMouseEvents = settings.hudClickThroughEnabled
 
         newPanel.titleVisibility = .hidden
         newPanel.titlebarAppearsTransparent = true
@@ -114,14 +110,50 @@ public final class FloatingPrompterController {
         }
     }
 
-    private func attachHostingView(_ rootView: FloatingPrompterHUDView, to targetPanel: NSPanel) {
+    public func updateClickThrough(_ enabled: Bool) {
+        panel?.ignoresMouseEvents = enabled
+    }
+
+    public func refreshContent(viewModel: ScriptTrackerViewModel, settings: AppSettings) {
+        guard let hostingView else { return }
+        hostingView.rootView = makeRootView(viewModel: viewModel, settings: settings)
+        if settings.isInterviewCueMode {
+            panel?.minSize = NSSize(width: 340, height: 140)
+            applyPreset(.interviewNotchMinimal)
+        } else {
+            panel?.minSize = NSSize(width: 540, height: 184)
+            applyPreset(settings.hudPlacementPreset == .interviewNotchMinimal ? .standard : settings.hudPlacementPreset)
+        }
+    }
+
+    private func makeRootView(viewModel: ScriptTrackerViewModel, settings: AppSettings) -> AnyView {
+        if settings.isInterviewCueMode {
+            return AnyView(
+                InterviewCueHUDView(
+                    viewModel: viewModel,
+                    settings: settings,
+                    onClose: { [weak self] in self?.hide(notify: true) },
+                    onSwitchToPrompter: { [weak viewModel] in viewModel?.setInterviewCueMode(false) }
+                )
+            )
+        }
+        return AnyView(
+            FloatingPrompterHUDView(
+                viewModel: viewModel,
+                settings: settings,
+                onClose: { [weak self] in self?.hide(notify: true) }
+            )
+        )
+    }
+
+    private func attachHostingView(_ rootView: AnyView, to targetPanel: NSPanel) {
         let effectView = NSVisualEffectView()
         effectView.material = .hudWindow
         effectView.blendingMode = .behindWindow
         effectView.state = .active
         effectView.appearance = NSAppearance(named: .darkAqua)
         effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 18
+        effectView.layer?.cornerRadius = 14
         effectView.layer?.cornerCurve = .continuous
         effectView.layer?.masksToBounds = true
 
