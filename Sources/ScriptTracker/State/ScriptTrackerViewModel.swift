@@ -1,0 +1,761 @@
+import AppKit
+import Foundation
+import Combine
+import SwiftUI
+
+@MainActor
+public final class ScriptTrackerViewModel: ObservableObject {
+    public let settings: AppSettings
+    public let speechService: SpeechRecognitionService
+    public let library: ScriptLibraryStore
+    public let rehearsalHistory: RehearsalHistoryStore
+    public let audioDevices: AudioDeviceManager
+    public let asrCoordinator: ASREngineCoordinator
+
+    public var activeEngineTag: String {
+        asrCoordinator.activeStatusTag
+    }
+
+    @Published public var currentTitle: String = ""
+    @Published public var rawScript: String = ""
+    @Published public var parsedScript: ParsedScript = .empty
+    @Published public private(set) var scriptRevision: Int = 0
+    @Published public var currentTokenIndex: Int = 0
+    @Published public var currentSentenceIndex: Int = 0
+    @Published public var matchConfidence: Double = 0
+    @Published public var isEditing: Bool = false
+    @Published public var isZenMode: Bool = false
+    @Published public var isFloatingOverlayVisible: Bool = false
+    @Published public var isShowingVoiceTranscriber: Bool = false
+    @Published public var isDemoRunning: Bool = false
+    @Published public var isCountdownRunning: Bool = false
+    @Published public var metrics: PresentationPaceMetrics = .zero
+    @Published public var recognizedTail: String = ""
+    @Published public var audioLevel: Float = 0
+    @Published public var trackingState: TrackingState = .idle
+    @Published public var errorMessage: String?
+    @Published public var toastEvent: ElasticToastEvent?
+
+    public var onOverlayVisibilityChanged: ((Bool) -> Void)?
+
+    public var isTimerActive: Bool {
+        trackingState.isListening || isDemoRunning || isCountdownRunning
+    }
+
+    public var saveStatusLabel: String {
+        library.saveStatus.displayLabel
+    }
+
+    public var linkedFileName: String? {
+        guard let path = library.selectedScript?.linkedFilePath, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    public var currentSentence: ScriptSentence? {
+        guard currentSentenceIndex >= 0, currentSentenceIndex < parsedScript.sentences.count else { return nil }
+        return parsedScript.sentences[currentSentenceIndex]
+    }
+
+    public var previousSentenceItem: ScriptSentence? {
+        let prev = currentSentenceIndex - 1
+        guard prev >= 0, prev < parsedScript.sentences.count else { return nil }
+        return parsedScript.sentences[prev]
+    }
+
+    public var nextSentenceItem: ScriptSentence? {
+        let next = currentSentenceIndex + 1
+        guard next >= 0, next < parsedScript.sentences.count else { return nil }
+        return parsedScript.sentences[next]
+    }
+
+    private let aligner = ScriptAligner()
+    private var cancellables = Set<AnyCancellable>()
+    private var demoTask: Task<Void, Never>?
+    private var reparseDebounceTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+    private var elapsedTime: TimeInterval = 0
+    private var hasPlayedOvertimeAlert: Bool = false
+    private var sectionElapsedMap: [String: TimeInterval] = [:]
+    private var isSyncingFromLibrary = false
+
+    public init(
+        settings: AppSettings? = nil,
+        speechService: SpeechRecognitionService? = nil,
+        library: ScriptLibraryStore? = nil,
+        rehearsalHistory: RehearsalHistoryStore? = nil,
+        audioDevices: AudioDeviceManager? = nil,
+        asrCoordinator: ASREngineCoordinator? = nil
+    ) {
+        self.settings = settings ?? AppSettings()
+        self.speechService = speechService ?? SpeechRecognitionService()
+        self.library = library ?? ScriptLibraryStore()
+        self.rehearsalHistory = rehearsalHistory ?? RehearsalHistoryStore()
+        self.audioDevices = audioDevices ?? AudioDeviceManager()
+        self.asrCoordinator = asrCoordinator ?? ASREngineCoordinator()
+
+        if let initial = self.library.selectedScript ?? self.library.sortedItems.first {
+            loadLibraryItemIntoEditor(initial)
+        } else {
+            let created = self.library.createNewScript(
+                title: SampleScripts.defaultScript.title,
+                content: SampleScripts.defaultScript.content,
+                language: SampleScripts.defaultScript.language,
+                targetMinutes: SampleScripts.defaultScript.targetMinutes
+            )
+            loadLibraryItemIntoEditor(created)
+        }
+
+        bindSpeechService()
+        bindSettings()
+        bindLibrarySaveStatus()
+        startPaceTimer()
+    }
+
+    deinit {
+        demoTask?.cancel()
+        reparseDebounceTask?.cancel()
+        toastDismissTask?.cancel()
+    }
+
+    public func showToast(_ message: String, icon: String = "checkmark.circle.fill", tint: Color? = nil) {
+        toastDismissTask?.cancel()
+        let color = tint ?? settings.theme.accentColor
+        toastEvent = ElasticToastEvent(message: message, icon: icon, tint: color)
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard !Task.isCancelled, let self else { return }
+            self.toastEvent = nil
+        }
+    }
+
+    private func bindLibrarySaveStatus() {
+        library.$saveStatus
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        asrCoordinator.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        asrCoordinator.serverManager.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        asrCoordinator.syncIdleTag(for: settings.speechEngine)
+    }
+
+    private func bindSpeechService() {
+        speechService.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                self?.trackingState = state
+            }
+            .store(in: &cancellables)
+
+        speechService.$audioLevel
+            .receive(on: RunLoop.main)
+            .sink { [weak self] level in
+                guard let self, !self.isDemoRunning else { return }
+                self.audioLevel = level
+            }
+            .store(in: &cancellables)
+
+        speechService.$errorMessage
+            .receive(on: RunLoop.main)
+            .sink { [weak self] message in
+                self?.errorMessage = message
+            }
+            .store(in: &cancellables)
+
+        speechService.onTranscriptUpdate = { [weak self] recognizedText, isFinal in
+            self?.handleTranscriptUpdate(recognizedText: recognizedText, isFinal: isFinal)
+        }
+
+        speechService.onCohereChunkResult = { [weak self] succeeded, reason in
+            guard let self else { return }
+            if succeeded {
+                self.asrCoordinator.reportCohereSuccess()
+            } else {
+                _ = self.asrCoordinator.reportCohereFailure(reason ?? "Cohere 応答エラー")
+            }
+        }
+
+        speechService.onRuntimeFallbackToApple = { [weak self] reason in
+            guard let self else { return }
+            self.asrCoordinator.markRuntimeFallback(reason: reason)
+            self.showToast(reason, icon: "exclamationmark.triangle.fill", tint: StudioPalette.signalAmber)
+        }
+    }
+
+    private func bindSettings() {
+        settings.$language
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newLanguage in
+                guard let self else { return }
+                self.reparseScript()
+                if !self.isSyncingFromLibrary {
+                    self.library.updateCurrentScript(language: newLanguage)
+                }
+                if self.trackingState.isListening {
+                    self.speechService.updateLanguage(newLanguage)
+                }
+            }
+            .store(in: &cancellables)
+
+        settings.$targetDurationMinutes
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newMinutes in
+                guard let self else { return }
+                self.hasPlayedOvertimeAlert = false
+                if !self.isSyncingFromLibrary {
+                    self.library.updateCurrentScript(targetMinutes: newMinutes)
+                }
+                self.updateMetrics()
+            }
+            .store(in: &cancellables)
+
+        settings.$speechEngine
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newEngine in
+                guard let self else { return }
+                self.asrCoordinator.resetCircuitBreaker()
+                self.asrCoordinator.syncIdleTag(for: newEngine)
+                if newEngine == .cohereNanoLocal && self.settings.autoStartLocalCohere {
+                    self.asrCoordinator.prewarmIfNeeded(settings: self.settings)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func startPaceTimer() {
+        Timer.publish(every: 0.5, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                guard self.isTimerActive else { return }
+                self.elapsedTime += 0.5
+                let secName = self.currentSentence?.sectionTitle ?? "本文"
+                self.sectionElapsedMap[secName, default: 0] += 0.5
+                self.updateMetrics()
+                if self.settings.enableTimerSoundAlert,
+                   !self.hasPlayedOvertimeAlert,
+                   self.metrics.countdownRemaining <= 0 {
+                    self.hasPlayedOvertimeAlert = true
+                    NSSound.beep()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func handleTranscriptUpdate(recognizedText: String, isFinal: Bool) {
+        recognizedTail = String(recognizedText.suffix(60))
+        let result = aligner.update(recognizedText: recognizedText, isFinal: isFinal)
+        applyMatchResult(result)
+    }
+
+    private func applyMatchResult(_ result: TrackingMatchResult) {
+        let maxToken = max(0, parsedScript.tokens.count - 1)
+        let maxSentence = max(0, parsedScript.sentences.count - 1)
+        currentTokenIndex = parsedScript.tokens.isEmpty ? 0 : min(max(result.tokenIndex, 0), maxToken)
+        currentSentenceIndex = parsedScript.sentences.isEmpty ? 0 : min(max(result.sentenceIndex, 0), maxSentence)
+        matchConfidence = result.confidence.isFinite ? result.confidence : 0
+        updateMetrics()
+    }
+
+    private func updateMetrics() {
+        let totalTokens = parsedScript.tokens.count
+        let totalSentences = parsedScript.sentences.count
+        let clampedTokenIndex = min(max(currentTokenIndex, 0), max(totalTokens - 1, 0))
+
+        let progress: Double = totalTokens == 0
+            ? 0
+            : min(max(Double(clampedTokenIndex + 1) / Double(totalTokens), 0), 1)
+
+        let totalCharacters = parsedScript.totalCharacters
+        let spokenCharacters: Int = totalTokens == 0
+            ? 0
+            : parsedScript.tokens.prefix(clampedTokenIndex + 1).reduce(0) { $0 + $1.text.count }
+
+        let charactersPerMinute: Double = elapsedTime > 0
+            ? (Double(spokenCharacters) / elapsedTime) * 60.0
+            : 0
+
+        let remainingCharacters = max(totalCharacters - spokenCharacters, 0)
+        let estimatedRemainingTime: TimeInterval
+        if charactersPerMinute > 10 {
+            estimatedRemainingTime = (Double(remainingCharacters) / charactersPerMinute) * 60.0
+        } else {
+            estimatedRemainingTime = parsedScript.estimatedTotalDuration * (1.0 - progress)
+        }
+
+        let targetDuration = settings.targetDurationMinutes * 60.0
+        let countdownRemaining = targetDuration - elapsedTime
+        let warningThreshold = min(60.0, targetDuration * 0.2)
+        let alertLevel: CountdownAlertLevel
+        if countdownRemaining <= 0 {
+            alertLevel = .overtime
+        } else if countdownRemaining <= warningThreshold {
+            alertLevel = .warning
+        } else {
+            alertLevel = .normal
+        }
+
+        metrics = PresentationPaceMetrics(
+            elapsedTime: elapsedTime,
+            progress: progress,
+            charactersPerMinute: charactersPerMinute.isFinite ? charactersPerMinute : 0,
+            estimatedRemainingTime: estimatedRemainingTime.isFinite ? max(0, estimatedRemainingTime) : 0,
+            currentSentenceIndex: currentSentenceIndex,
+            totalSentences: totalSentences,
+            countdownRemaining: countdownRemaining.isFinite ? countdownRemaining : 0,
+            targetDuration: targetDuration.isFinite ? targetDuration : 0,
+            alertLevel: alertLevel
+        )
+    }
+
+    // MARK: - Script Library & Editing Actions
+
+    private func loadLibraryItemIntoEditor(_ item: SavedScriptItem) {
+        reparseDebounceTask?.cancel()
+        reparseDebounceTask = nil
+        isSyncingFromLibrary = true
+        library.selectedScriptID = item.id
+        currentTitle = item.title
+        rawScript = item.content
+        settings.language = item.language
+        settings.targetDurationMinutes = item.targetMinutes
+        isSyncingFromLibrary = false
+        reparseScript()
+        resetProgress()
+    }
+
+    public func clearSelection() {
+        stopListening()
+        reparseDebounceTask?.cancel()
+        reparseDebounceTask = nil
+        isSyncingFromLibrary = true
+        library.selectedScriptID = nil
+        currentTitle = ""
+        rawScript = ""
+        isSyncingFromLibrary = false
+        reparseScript()
+        resetProgress()
+    }
+
+    public func selectSavedScript(_ item: SavedScriptItem) {
+        stopListening()
+        loadLibraryItemIntoEditor(item)
+    }
+
+    public func createNewBlankScript(openEditor: Bool = true) {
+        stopListening()
+        let item = library.createNewScript(
+            title: "新しい発表原稿",
+            content: "",
+            language: settings.language,
+            targetMinutes: settings.targetDurationMinutes
+        )
+        loadLibraryItemIntoEditor(item)
+        if openEditor {
+            isEditing = true
+        }
+        showToast("新規原稿を作成しました", icon: "doc.badge.plus")
+    }
+
+    public func createScriptFromTemplate(title: String, content: String, targetMinutes: Double = 5.0) {
+        stopListening()
+        let item = library.createNewScript(
+            title: title,
+            content: content,
+            language: .japanese,
+            targetMinutes: targetMinutes
+        )
+        loadLibraryItemIntoEditor(item)
+        isEditing = true
+        showToast("テンプレートを読み込みました", icon: "wand.and.stars")
+    }
+
+    public func createScriptFromClipboard() {
+        guard let pasted = NSPasteboard.general.string(forType: .string),
+              !pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "クリップボードにテキストがありません。"
+            return
+        }
+        stopListening()
+        let firstLine = pasted
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "# ")) }
+            .first(where: { !$0.isEmpty }) ?? "貼り付けた原稿"
+        let title = String(firstLine.prefix(32))
+        let item = library.createNewScript(
+            title: title,
+            content: pasted,
+            language: settings.language,
+            targetMinutes: settings.targetDurationMinutes
+        )
+        loadLibraryItemIntoEditor(item)
+        isEditing = true
+        showToast("クリップボードから取り込みました", icon: "doc.on.clipboard.fill")
+    }
+
+    public func createScriptFromTranscript(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        stopListening()
+        let firstLine = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? "録音文字起こし"
+        let title = "録音: " + String(firstLine.prefix(24))
+        let item = library.createNewScript(
+            title: title,
+            content: trimmed,
+            language: settings.language,
+            targetMinutes: settings.targetDurationMinutes
+        )
+        loadLibraryItemIntoEditor(item)
+        isEditing = true
+        showToast("文字起こしを新規原稿に取り込みました", icon: "waveform.badge.mic", tint: StudioPalette.signalEmerald)
+    }
+
+    public func handleEditorContentChanged() {
+        guard !isSyncingFromLibrary else { return }
+        library.updateCurrentScript(content: rawScript, title: currentTitle)
+
+        // 1文字打つごとの同期パースによる TextEditor 再入を防ぎ、200ms デバウンスで安全に再解析
+        reparseDebounceTask?.cancel()
+        reparseDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.reparseScript()
+        }
+    }
+
+    public func handleTitleChanged() {
+        guard !isSyncingFromLibrary else { return }
+        library.updateCurrentScript(title: currentTitle)
+    }
+
+    public func saveCurrentScript() {
+        reparseDebounceTask?.cancel()
+        reparseDebounceTask = nil
+        reparseScript()
+        library.updateCurrentScript(
+            content: rawScript,
+            title: currentTitle,
+            language: settings.language,
+            targetMinutes: settings.targetDurationMinutes
+        )
+        library.saveNow()
+        showToast("原稿を保存しました", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+    }
+
+    public func saveScriptFileAs() {
+        let suggested = currentTitle.isEmpty ? "presentation_script" : currentTitle
+        if let savedPath = ScriptDocumentIO.saveScriptPanel(content: rawScript, suggestedName: suggested) {
+            library.updateCurrentScript(linkedFilePath: savedPath)
+            library.saveNow()
+            showToast("別名で保存しました", icon: "square.and.arrow.down.fill", tint: StudioPalette.signalEmerald)
+        }
+    }
+
+    public func exportTimedScript() {
+        TimedScriptExporter.exportTimedMarkdown(
+            parsedScript: parsedScript,
+            targetMinutes: settings.targetDurationMinutes
+        )
+        showToast("時刻付きMarkdownを書き出しました", icon: "square.and.arrow.up.fill")
+    }
+
+    public func openScriptFile() {
+        guard let loaded = ScriptDocumentIO.openScriptPanel() else { return }
+        stopListening()
+        let imported = library.importExternalFile(
+            title: loaded.title,
+            content: loaded.content,
+            filePath: loaded.filePath,
+            language: settings.language
+        )
+        loadLibraryItemIntoEditor(imported)
+        showToast("外部ファイルを読み込みました", icon: "folder.fill")
+    }
+
+    public func importDroppedFile(title: String, content: String, filePath: String?) {
+        stopListening()
+        let imported = library.importExternalFile(
+            title: title,
+            content: content,
+            filePath: filePath,
+            language: settings.language
+        )
+        loadLibraryItemIntoEditor(imported)
+        showToast("原稿をインポートしました", icon: "tray.and.arrow.down.fill")
+    }
+
+    public func loadSample(_ sample: SampleScript) {
+        stopListening()
+        let item = library.createNewScript(
+            title: sample.title,
+            content: sample.content,
+            language: sample.language,
+            targetMinutes: sample.targetMinutes
+        )
+        loadLibraryItemIntoEditor(item)
+        isEditing = false
+    }
+
+    // MARK: - Parsing & Tracking Controls
+
+    public func reparseScript() {
+        let parsed = ScriptParser.parse(rawScript, language: settings.language)
+        parsedScript = parsed
+        aligner.load(script: parsed)
+
+        if parsed.sentences.isEmpty || parsed.tokens.isEmpty {
+            currentSentenceIndex = 0
+            currentTokenIndex = 0
+        } else {
+            let clampedToken = min(max(currentTokenIndex, 0), parsed.tokens.count - 1)
+            let clampedSentence = min(max(parsed.tokens[clampedToken].sentenceIndex, 0), parsed.sentences.count - 1)
+            currentTokenIndex = clampedToken
+            currentSentenceIndex = clampedSentence
+            aligner.jumpTo(tokenIndex: clampedToken)
+        }
+
+        scriptRevision &+= 1
+        updateMetrics()
+    }
+
+    public func toggleListening() {
+        if isDemoRunning { stopDemo() }
+
+        switch trackingState {
+        case .listening, .requestingPermission:
+            speechService.pause()
+        case .idle, .paused, .error:
+            errorMessage = nil
+            if isEditing {
+                saveCurrentScript()
+                isEditing = false
+            }
+            trackingState = .requestingPermission
+            Task { [weak self] in
+                guard let self else { return }
+                let resolved = await self.asrCoordinator.resolveForSession(
+                    settings: self.settings,
+                    waitForLocalStartup: false
+                )
+                if let notice = resolved.fallbackNotice {
+                    self.showToast(notice, icon: "exclamationmark.triangle.fill", tint: StudioPalette.signalAmber)
+                }
+                switch resolved {
+                case .appleSpeech:
+                    self.speechService.start(
+                        language: self.settings.language,
+                        preferOnDevice: self.settings.preferOnDevice,
+                        engine: .appleSpeech,
+                        cohereConfig: nil,
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                    )
+                case .cohereLocal(let cfg):
+                    self.speechService.start(
+                        language: self.settings.language,
+                        preferOnDevice: self.settings.preferOnDevice,
+                        engine: .cohereNanoLocal,
+                        cohereConfig: cfg,
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                    )
+                case .cohereAPI(let cfg, _):
+                    self.speechService.start(
+                        language: self.settings.language,
+                        preferOnDevice: self.settings.preferOnDevice,
+                        engine: .cohereAPI,
+                        cohereConfig: cfg,
+                        autoFallbackToAppleSpeech: self.settings.autoFallbackToAppleSpeech
+                    )
+                }
+            }
+        }
+    }
+
+    public func stopListening() {
+        if isDemoRunning { stopDemo() }
+        speechService.stop()
+    }
+
+    public func recordRehearsalAndReset() {
+        if elapsedTime >= 5 {
+            var orderedSections: [String] = []
+            var estimatedBySection: [String: TimeInterval] = [:]
+            for sentence in parsedScript.sentences {
+                let sec = sentence.sectionTitle ?? "本文"
+                if !orderedSections.contains(sec) { orderedSections.append(sec) }
+                estimatedBySection[sec, default: 0] += sentence.estimatedDuration
+            }
+            let sectionTimings = orderedSections.map { sec in
+                SectionTiming(
+                    sectionTitle: sec,
+                    duration: sectionElapsedMap[sec] ?? 0,
+                    estimatedDuration: estimatedBySection[sec] ?? 0
+                )
+            }
+            let record = RehearsalRecord(
+                scriptTitle: currentTitle.isEmpty ? parsedScript.title : currentTitle,
+                actualDuration: elapsedTime,
+                targetDuration: settings.targetDurationMinutes * 60.0,
+                completionRate: metrics.progress,
+                averageCharsPerMinute: metrics.charactersPerMinute,
+                sectionTimings: sectionTimings
+            )
+            rehearsalHistory.addRecord(record)
+            showToast("リハーサル履歴を記録しました", icon: "checkmark.seal.fill", tint: StudioPalette.signalEmerald)
+        }
+        resetProgress()
+    }
+
+    public func resetProgress() {
+        stopDemo()
+        isCountdownRunning = false
+        aligner.reset()
+        currentTokenIndex = 0
+        currentSentenceIndex = 0
+        matchConfidence = 0
+        recognizedTail = ""
+        elapsedTime = 0
+        hasPlayedOvertimeAlert = false
+        sectionElapsedMap.removeAll()
+        updateMetrics()
+    }
+
+    public func toggleCountdown() {
+        isCountdownRunning.toggle()
+    }
+
+    public func resetCountdown() {
+        elapsedTime = 0
+        hasPlayedOvertimeAlert = false
+        sectionElapsedMap.removeAll()
+        updateMetrics()
+    }
+
+    public func setTargetMinutes(_ minutes: Double) {
+        settings.targetDurationMinutes = minutes
+        hasPlayedOvertimeAlert = false
+        updateMetrics()
+    }
+
+    public func toggleZenMode() {
+        let enteringZen = !isZenMode
+        withAnimation(enteringZen ? ElasticMotion.elasticArchOpen : ElasticMotion.liquidClose) {
+            isZenMode.toggle()
+        }
+    }
+
+    public func jumpToSentence(_ index: Int) {
+        let result = aligner.jumpTo(sentenceIndex: index)
+        applyMatchResult(result)
+    }
+
+    public func jumpToToken(_ index: Int) {
+        let result = aligner.jumpTo(tokenIndex: index)
+        applyMatchResult(result)
+    }
+
+    public func nextSentence() {
+        let result = aligner.stepSentence(by: 1)
+        applyMatchResult(result)
+    }
+
+    public func previousSentence() {
+        let result = aligner.stepSentence(by: -1)
+        applyMatchResult(result)
+    }
+
+    public func toggleOverlay() {
+        setOverlayVisible(!isFloatingOverlayVisible)
+    }
+
+    public func setOverlayVisible(_ visible: Bool) {
+        guard isFloatingOverlayVisible != visible else { return }
+        isFloatingOverlayVisible = visible
+        onOverlayVisibilityChanged?(visible)
+    }
+
+    public func toggleDemoMode() {
+        if isDemoRunning { stopDemo() } else { startDemo() }
+    }
+
+    private func startDemo() {
+        if trackingState.isListening || trackingState == .paused {
+            speechService.stop()
+        }
+        if isEditing {
+            saveCurrentScript()
+        }
+        guard !parsedScript.tokens.isEmpty else { return }
+
+        isEditing = false
+        isDemoRunning = true
+        errorMessage = nil
+
+        let startIndex = currentTokenIndex >= parsedScript.tokens.count - 1 ? 0 : currentTokenIndex
+        if startIndex == 0 {
+            aligner.reset()
+            elapsedTime = 0
+            hasPlayedOvertimeAlert = false
+            sectionElapsedMap.removeAll()
+        }
+
+        demoTask?.cancel()
+        demoTask = Task { [weak self] in
+            guard let self else { return }
+            var simulatedTranscript = ""
+
+            for tokenIndex in startIndex..<self.parsedScript.tokens.count {
+                if Task.isCancelled { break }
+                guard tokenIndex < self.parsedScript.tokens.count else { break }
+                let token = self.parsedScript.tokens[tokenIndex]
+                simulatedTranscript.append(token.text)
+                if simulatedTranscript.count > 80 {
+                    simulatedTranscript = String(simulatedTranscript.suffix(80))
+                }
+                let isSentenceEnd = tokenIndex + 1 == self.parsedScript.tokens.count
+                    || self.parsedScript.tokens[tokenIndex + 1].sentenceIndex != token.sentenceIndex
+
+                self.audioLevel = Float.random(in: 0.28...0.78)
+                self.handleTranscriptUpdate(recognizedText: simulatedTranscript, isFinal: isSentenceEnd)
+
+                let baseMs = max(130, min(token.text.count * 65, 380))
+                let pauseMs = isSentenceEnd ? baseMs + 260 : baseMs
+                try? await Task.sleep(nanoseconds: UInt64(pauseMs) * 1_000_000)
+            }
+
+            if !Task.isCancelled {
+                self.isDemoRunning = false
+                self.audioLevel = 0
+            }
+        }
+    }
+
+    private func stopDemo() {
+        demoTask?.cancel()
+        demoTask = nil
+        isDemoRunning = false
+        audioLevel = 0
+    }
+}

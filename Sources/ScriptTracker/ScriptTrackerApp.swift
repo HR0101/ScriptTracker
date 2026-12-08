@@ -1,0 +1,188 @@
+import AppKit
+import Combine
+import SwiftUI
+
+final class ScriptTrackerAppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (() -> Void)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
+    }
+}
+
+@main
+struct ScriptTrackerApp: App {
+    @NSApplicationDelegateAdaptor(ScriptTrackerAppDelegate.self) private var appDelegate
+    @StateObject private var settings: AppSettings
+    @StateObject private var viewModel: ScriptTrackerViewModel
+    @State private var overlayCoordinator: OverlayCoordinator?
+    @State private var didConfigureASRLifecycle = false
+
+    init() {
+        let appSettings = AppSettings()
+        let vm = ScriptTrackerViewModel(settings: appSettings)
+        _settings = StateObject(wrappedValue: appSettings)
+        _viewModel = StateObject(wrappedValue: vm)
+    }
+
+    var body: some Scene {
+        WindowGroup("ScriptTracker") {
+            MainContentView(viewModel: viewModel, settings: settings)
+                .background(WindowChromeConfigurator())
+                .preferredColorScheme(.dark)
+                .tint(settings.theme.accentColor)
+                .onAppear {
+                    if overlayCoordinator == nil {
+                        overlayCoordinator = OverlayCoordinator(
+                            viewModel: viewModel,
+                            settings: settings
+                        )
+                    }
+                    if !didConfigureASRLifecycle {
+                        didConfigureASRLifecycle = true
+                        let vm = viewModel
+                        appDelegate.onWillTerminate = { [weak vm] in
+                            vm?.asrCoordinator.serverManager.stopSynchronously()
+                        }
+                        vm.asrCoordinator.prewarmIfNeeded(settings: settings)
+                    }
+                }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("新しい原稿を作成") {
+                    viewModel.createNewBlankScript(openEditor: true)
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
+                Button("クリップボードから新規原稿を作成") {
+                    viewModel.createScriptFromClipboard()
+                }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("外部原稿ファイルを開く...") {
+                    viewModel.openScriptFile()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("保存") {
+                    viewModel.saveCurrentScript()
+                }
+                .keyboardShortcut("s", modifiers: .command)
+
+                Button("別名で保存...") {
+                    viewModel.saveScriptFileAs()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Button("タイムスタンプ付きMarkdownを書き出し...") {
+                    viewModel.exportTimedScript()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("プレゼン追従") {
+                Button(viewModel.trackingState.isListening ? "音声追従を一時停止" : "音声追従を開始") {
+                    viewModel.toggleListening()
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+
+                Button(viewModel.isDemoRunning ? "デモ再生を停止" : "デモ再生を開始") {
+                    viewModel.toggleDemoMode()
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+
+                Button(viewModel.isTimerActive ? "カウントダウンを一時停止" : "カウントダウンを開始") {
+                    viewModel.toggleCountdown()
+                }
+                .keyboardShortcut("t", modifiers: .command)
+
+                Divider()
+
+                Button("前の文へ") {
+                    viewModel.previousSentence()
+                }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+
+                Button("次の文へ") {
+                    viewModel.nextSentence()
+                }
+                .keyboardShortcut(.downArrow, modifiers: .command)
+
+                Button("先頭にリセット") {
+                    viewModel.resetProgress()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+
+                Button("リハーサルを記録してリセット") {
+                    viewModel.recordRehearsalAndReset()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button(viewModel.isEditing ? "発表表示へ切替" : "原稿編集へ切替") {
+                    viewModel.isEditing.toggle()
+                }
+                .keyboardShortcut("e", modifiers: .command)
+
+                Button(viewModel.isFloatingOverlayVisible ? "最前面HUDを閉じる" : "最前面HUDを表示") {
+                    viewModel.toggleOverlay()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Button(viewModel.isZenMode ? "Zenモードを解除" : "Zen（集中）モード") {
+                    viewModel.toggleZenMode()
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("録音して全文文字起こし...") {
+                    viewModel.isShowingVoiceTranscriber = true
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+            }
+        }
+    }
+}
+
+@MainActor
+private final class OverlayCoordinator {
+    private let controller = FloatingPrompterController()
+    private var cancellables = Set<AnyCancellable>()
+
+    init(viewModel: ScriptTrackerViewModel, settings: AppSettings) {
+        controller.onClose = { [weak viewModel] in
+            viewModel?.setOverlayVisible(false)
+        }
+
+        viewModel.onOverlayVisibilityChanged = { [weak self, weak viewModel, weak settings] visible in
+            guard let self, let viewModel, let settings else { return }
+            if visible {
+                self.controller.show(viewModel: viewModel, settings: settings)
+            } else {
+                self.controller.hide(notify: false)
+            }
+        }
+
+        settings.$overlayOpacity
+            .receive(on: RunLoop.main)
+            .sink { [weak self] opacity in
+                self?.controller.updateOpacity(opacity)
+            }
+            .store(in: &cancellables)
+    }
+}
