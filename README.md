@@ -120,38 +120,38 @@ WebView の起動遅延・メモリ消費・オフライン制約を避けるた
 
 ```text
 Sources/ScriptTracker/
-├── ScriptTrackerApp.swift              # エントリポイント・メニュー・終了時同期フック
+├── ScriptTrackerApp.swift                   # エントリポイント・メニュー・終了時同期フック
 ├── Audio/
-│   ├── ASREngineCoordinator.swift      # 4段カスケード解決・サーキットブレーカー・プリウォーム
-│   ├── CohereLocalServerManager.swift  # Single-Flight自動起動・相乗り・同期停止・ログ収集
-│   ├── CohereEnvironmentDetector.swift # macOS GUI向け決定論的バイナリ探索
-│   ├── CohereSecurityValidator.swift   # モデルID/ポート/権限検証・環境サニタイズ・ログマスク
-│   ├── CohereTranscribeClient.swift    # 用途別タイムアウト分離HTTPクライアント・WAVエンコーダ
-│   ├── SpeechRecognitionService.swift  # リアルタイム追従・無停止フォールバック
-│   ├── FullAudioTranscriptionService.swift # 録音→全文文字起こし（最大15分WAV）
-│   └── AudioDeviceManager.swift        # CoreAudio 入力デバイス診断
+│   ├── ASREngineCoordinator.swift           # 4段カスケード解決・サーキットブレーカー・プリウォーム
+│   ├── CohereLocalServerManager.swift       # Single-Flight自動起動・相乗り・同期停止・ログ収集
+│   ├── CohereEnvironmentDetector.swift      # macOS GUI向け決定論的バイナリ探索
+│   ├── CohereSecurityValidator.swift        # モデルID/ポート/権限検証・環境サニタイズ・ログマスク
+│   ├── CohereTranscribeClient.swift         # 用途別タイムアウト分離HTTPクライアント・WAVエンコーダ
+│   ├── SpeechRecognitionService.swift       # リアルタイム追従・無停止フォールバック
+│   ├── FullAudioTranscriptionService.swift  # 録音→全文文字起こし（最大15分WAV）
+│   └── AudioDeviceManager.swift             # CoreAudio 入力デバイス診断
 ├── Engine/
-│   ├── ScriptAligner.swift             # 順序保存LCS + ヒステリシス原稿位置合わせ
-│   ├── TextNormalizer.swift            # CFStringTokenizer 読み正規化
-│   ├── ScriptParser.swift              # Markdown見出し・段落・文・トークン分解
-│   ├── ScriptCueParser.swift           # 演出キュー抽出（数式保護付き）
-│   └── TeXMathParser.swift             # オフライン TeX AST パーサー
+│   ├── ScriptAligner.swift                  # 順序保存LCS + ヒステリシス原稿位置合わせ
+│   ├── TextNormalizer.swift                 # CFStringTokenizer 読み正規化
+│   ├── ScriptParser.swift                   # Markdown見出し・段落・文・トークン分解
+│   ├── ScriptCueParser.swift                # 演出キュー抽出（数式保護付き）
+│   └── TeXMathParser.swift                  # オフライン TeX AST パーサー
 ├── DesignSystem/
-│   ├── StudioDesignSystem.swift        # Obsidian Dark Purple トークン・カスタムコントロール
-│   └── ElasticMotionSystem.swift       # スプリングモーション・トースト・シート遷移
+│   ├── StudioDesignSystem.swift             # Obsidian Dark Purple トークン・カスタムコントロール
+│   └── ElasticMotionSystem.swift            # スプリングモーション・トースト・シート遷移
 ├── State/
-│   ├── ScriptTrackerViewModel.swift    # アプリ状態・タイマー・ペース計測
-│   ├── AppSettings.swift               # UserDefaults 永続化設定
-│   ├── ScriptLibraryStore.swift        # 原稿ライブラリ自動保存・外部ファイル連携
-│   └── RehearsalHistoryStore.swift     # リハーサル履歴・セクション別時間記録
+│   ├── ScriptTrackerViewModel.swift         # アプリ状態・タイマー・ペース計測
+│   ├── AppSettings.swift                    # UserDefaults 永続化設定
+│   ├── ScriptLibraryStore.swift             # 原稿ライブラリ自動保存・外部ファイル連携
+│   └── RehearsalHistoryStore.swift          # リハーサル履歴・セクション別時間記録
 └── Views/
-    ├── MainContentView.swift           # メインレイアウト・D&Dインポート
-    ├── LibrarySidebarView.swift        # 統合コンソール・実稼働エンジンバッジ
-    ├── TeleprompterView.swift          # 改行ズレゼロ光学プロンプター
-    ├── FloatingPrompterController.swift# 画面共有非表示の最前面HUD (NSPanel)
-    ├── VoiceRecorderTranscribeSheet.swift # 録音＆音声ファイル全文文字起こしシート
-    ├── SettingsPopoverView.swift       # 表示・音声・Cohere環境診断ポップオーバー
-    ├── MathFormulaView.swift           # Pure-SwiftUI TeX 数式ビュー
+    ├── MainContentView.swift                # メインレイアウト・D&Dインポート
+    ├── LibrarySidebarView.swift             # 統合コンソール・実稼働エンジンバッジ
+    ├── TeleprompterView.swift               # 改行ズレゼロ光学プロンプター
+    ├── FloatingPrompterController.swift     # 画面共有非表示の最前面HUD (NSPanel)
+    ├── VoiceRecorderTranscribeSheet.swift   # 録音＆音声ファイル全文文字起こしシート
+    ├── SettingsPopoverView.swift            # 表示・音声・Cohere環境診断ポップオーバー
+    ├── MathFormulaView.swift                # Pure-SwiftUI TeX 数式ビュー
     └── ...
 ```
 
