@@ -4,7 +4,7 @@
   <img src="Resources/AppIcon_1024.png" width="128" height="128" alt="ScriptTracker App Icon" />
 </p>
 
-**ScriptTracker** は、発表中の発話をリアルタイムに聞き取り、**「いま原稿のどこを読んでいるか」**を改行ズレゼロのトークン単位ハイライトと自動スクロールで追従表示する、ネイティブ macOS テレプロンプターアプリです。
+**ScriptTracker** は、発表中の発話をリアルタイムに聞き取り、**いま原稿のどこを読んでいるか**を改行ズレゼロのトークン単位ハイライトと自動スクロールで追従表示する、ネイティブ macOS テレプロンプターアプリです。
 
 外部パッケージ依存ゼロ（Pure Swift / SwiftUI / AppKit / AVFoundation / Speech）で構成されており、**Apple 純正音声認識** と **Cohere Transcribe 2.0 Nano (450M) / 2.0 (2B)** のハイブリッド ASR アーキテクチャ、**オフライン Pure-SwiftUI TeX 数式レンダリング**、**録音→全文文字起こし** を統合しています。
 
