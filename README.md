@@ -196,6 +196,8 @@ Apple Silicon Mac では、配布用 ZIP を展開し、`ScriptTracker.app` を�
 
 アプリは起動時に最新版を確認し、更新があればダウンロードして SHA-256 とコード署名を検証します。「再起動して適用」で更新できます。設定で「終了時に準備済みの更新を適用」をオンにすると、通常終了時に更新され、次に開いたときから最新版を使えます。手動で確認する場合は、メニューの「ScriptTracker」→「アップデートを確認…」を選んでください。
 
+公開版は ArkServer の `Sign ScriptTracker` ワークフローが Developer ID で署名し、Apple の公証チケットを添付します。ScriptTracker の Release ワークフローは、署名・公証チケット・対象コミットを検証してから ZIP を公開します。署名ジョブは約5分ごとに配布待ちの実行を確認し、GitHub Actions から手動でも開始できます。[ArkServer の署名ワークフロー](https://github.com/HR0101/ArkServer/actions/workflows/scripttracker-sign.yml)
+
 ### テスト実行
 
 モックテストハーネス（`VirtualClock` + `MockSpeechStreamHarness`）による言い直し・スキップ・同音異義語・ノイズ混入・数値境界・10,000文字超長文スクロール・手動クールダウンの **20件の異常系・境界値テスト** を収録しています。

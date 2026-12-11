@@ -193,6 +193,13 @@ public final class AppUpdateManager: ObservableObject {
     public nonisolated static let defaultRepoOwner = "HR0101"
     public nonisolated static let defaultRepoName = "ScriptTracker"
 
+    private static let releaseSignatureRequirement = """
+    identifier "com.rhara.ScriptTracker" and anchor apple generic and \
+    certificate 1[field.1.2.840.113635.100.6.2.6] exists and \
+    certificate leaf[field.1.2.840.113635.100.6.1.13] exists and \
+    certificate leaf[subject.OU] = "FDKP7YY7G8"
+    """
+
     @Published public private(set) var state: UpdateState = .idle
     @Published public private(set) var lastCheckedAt: Date?
     @Published public var isShowingUpdateSheet: Bool = false
@@ -521,7 +528,7 @@ public final class AppUpdateManager: ObservableObject {
 
             let codesignResult = try await Self.runProcess(
                 executablePath: "/usr/bin/codesign",
-                arguments: ["--verify", "--deep", "--strict", "-R=identifier \"\(identifier)\"", appURL.path]
+                arguments: ["--verify", "--deep", "--strict", "-R=\(Self.releaseSignatureRequirement)", appURL.path]
             )
             guard codesignResult.terminationStatus == 0 else {
                 let detail = codesignResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -586,6 +593,7 @@ public final class AppUpdateManager: ObservableObject {
                 stagingAppURL.path,
                 stagingRootURL.path,
                 relaunch ? "1" : "0",
+                Self.releaseSignatureRequirement,
             ]
             launcher.standardOutput = FileHandle.nullDevice
             launcher.standardError = FileHandle.nullDevice
@@ -606,6 +614,7 @@ public final class AppUpdateManager: ObservableObject {
     staged=$3
     staging_root=$4
     relaunch=$5
+    requirement=$6
     transaction=
     trap '
         if [ -n "$transaction" ] && [ ! -e "$transaction/previous.app" ]; then
@@ -626,7 +635,7 @@ public final class AppUpdateManager: ObservableObject {
     incoming="$transaction/incoming.app"
     previous="$transaction/previous.app"
     if /usr/bin/ditto "$staged" "$incoming" &&
-        /usr/bin/codesign --verify --deep --strict "$incoming" &&
+        /usr/bin/codesign --verify --deep --strict "-R=$requirement" "$incoming" &&
         /bin/mv "$target" "$previous"; then
         if /bin/mv "$incoming" "$target"; then
             if [ "$relaunch" = 0 ] || /usr/bin/open -n "$target"; then

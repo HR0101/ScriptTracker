@@ -1,4 +1,5 @@
 name: Release ScriptTracker
+run-name: ScriptTracker release ${{ inputs.version_override || (github.ref_type == 'tag' && github.ref_name) || 'auto' }}
 
 on:
   push:
@@ -19,18 +20,18 @@ on:
         default: ''
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: scripttracker-release
   cancel-in-progress: false
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 jobs:
   release:
     name: Build & Publish macOS Release
     runs-on: macos-15
+    timeout-minutes: 45
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
 
     steps:
       - name: Checkout repository
@@ -43,7 +44,6 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version_override }}
         run: |
-          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           BUILD_NUM="${GITHUB_RUN_NUMBER}"
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -65,9 +65,8 @@ jobs:
             echo "tag=${TAG}"
             echo "version=${VERSION}"
             echo "build_number=${BUILD_NUM}"
-            echo "commit_sha=${SHORT_SHA}"
           } >> "$GITHUB_OUTPUT"
-          echo "Resolved release: tag=${TAG}, version=${VERSION}, build=${BUILD_NUM}, sha=${SHORT_SHA}"
+          echo "Resolved release: tag=${TAG}, version=${VERSION}, build=${BUILD_NUM}, sha=${GITHUB_SHA}"
 
       - name: Run CLI verification tests
         run: |
@@ -80,26 +79,49 @@ jobs:
       - name: Run SwiftPM test suite
         run: swift test
 
-      - name: Build release .app bundle
+      - name: Download the signed and notarized archive from ArkServer
         env:
-          APP_VERSION: ${{ steps.meta.outputs.version }}
-          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SIGNED_URL: https://github.com/HR0101/ArkServer/releases/download/scripttracker-signing/ScriptTracker-${{ github.run_id }}-arm64.zip
         run: |
-          chmod +x scripts/build_app.sh
-          ./scripts/build_app.sh
+          mkdir -p dist
+          ARCHIVE="dist/ScriptTracker-${TAG}-arm64.zip"
+          echo "Waiting for this run's signed archive from ArkServer."
+          for attempt in {1..90}; do
+            if curl -fsSL --max-time 30 "$SIGNED_URL" -o "$ARCHIVE.part" 2>/dev/null; then
+              mv "$ARCHIVE.part" "$ARCHIVE"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::The signed archive was unavailable after $attempt checks. Check the Sign ScriptTracker workflow in HR0101/ArkServer."
+          exit 1
 
-      - name: Package .app archive, checksums, and update manifest
+      - name: Verify the Apple signature and notarization
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          COMMIT_SHA: ${{ steps.meta.outputs.commit_sha }}
         run: |
-          mkdir -p dist
+          STAGE="$(mktemp -d "$RUNNER_TEMP/scripttracker-verification.XXXXXXXX")"
+          ditto -x -k "dist/ScriptTracker-${TAG}-arm64.zip" "$STAGE"
+          APP="$STAGE/ScriptTracker.app"
+          PLIST="$APP/Contents/Info.plist"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" == "$VERSION" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")" == "$BUILD_NUMBER" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :ScriptTrackerCommitSHA' "$PLIST")" == "$GITHUB_SHA" ]]
+          REQUIREMENT='identifier "com.rhara.ScriptTracker" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FDKP7YY7G8"'
+          codesign --verify --deep --strict --verbose=2 "-R=$REQUIREMENT" "$APP"
+          xcrun stapler validate "$APP"
+
+      - name: Generate checksums and update manifest
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
           ASSET_NAME="ScriptTracker-${TAG}-arm64.zip"
           ARCHIVE="dist/${ASSET_NAME}"
-          ditto -c -k --sequesterRsrc --keepParent build/ScriptTracker.app "${ARCHIVE}"
           SHA256="$(shasum -a 256 "${ARCHIVE}" | awk '{print $1}')"
           echo "${SHA256}  ${ASSET_NAME}" > dist/SHA256SUMS.txt
 
@@ -108,17 +130,12 @@ jobs:
             "tag": "${TAG}",
             "version": "${VERSION}",
             "build_number": ${BUILD_NUMBER},
-            "commit_sha": "${COMMIT_SHA}",
+            "commit_sha": "${GITHUB_SHA}",
             "asset_name": "${ASSET_NAME}",
             "sha256": "${SHA256}",
             "published_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: 'dist/ScriptTracker-*-arm64.zip'
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -137,15 +154,12 @@ jobs:
             ## ScriptTracker ${{ steps.meta.outputs.tag }} (macOS 14+ / Apple Silicon)
 
             - **Version**: `${{ steps.meta.outputs.version }}` (build `${{ steps.meta.outputs.build_number }}`)
-            - **Commit**: `${{ steps.meta.outputs.commit_sha }}`
+            - **Commit**: `${{ github.sha }}`
 
             ### 自動アップデート
             アプリは起動時に最新版を確認し、更新をダウンロードします。「再起動して適用」で更新できます。設定で「終了時に準備済みの更新を適用」をオンにすると、通常終了時に更新が適用されます．
 
             ### 手動インストール手順
             1. `ScriptTracker-${{ steps.meta.outputs.tag }}-arm64.zip` を展開し、`ScriptTracker.app` を `/Applications` へ移動します．
-            2. アドホック署名ビルドのため、初回起動時に Gatekeeper の警告が出た場合は以下を実行してください：
-               ```bash
-               xattr -cr /Applications/ScriptTracker.app
-               ```
-            3. SHA-256 チェックサムは添付の `SHA256SUMS.txt` および GitHub Attestation で検証できます．
+            2. Developer ID で署名し、Apple の公証チケットを添付しています。
+            3. 配布 ZIP の SHA-256 は `SHA256SUMS.txt` と照合できます。ビルドの来歴は `gh attestation verify <ZIP> --repo HR0101/ArkServer` で確認できます。
