@@ -177,7 +177,6 @@ public struct RehearsalHistorySheet: View {
 
     @State private var selectedRecordID: UUID?
     @State private var isShowingClearConfirmation = false
-    @State private var isLiquidMenuExpanded = false
 
     public init(store: RehearsalHistoryStore, accentColor: Color = .accentColor, onClose: @escaping () -> Void) {
         self.store = store
@@ -194,27 +193,46 @@ public struct RehearsalHistorySheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            LiquidMetaballActionHeader(
-                isExpanded: $isLiquidMenuExpanded,
-                title: "リハーサル履歴と振り返り",
-                subtitle: "REHEARSAL ANALYTICS",
-                badgeText: "\(store.records.count)/\(RehearsalHistoryStore.maxRecords)",
-                primaryActionTitle: "閉じる",
-                primaryActionIcon: "xmark.circle",
-                primaryActionColor: StudioPalette.inkPrimary,
-                secondaryActionTitle: store.records.isEmpty ? nil : "すべて削除",
-                secondaryActionIcon: store.records.isEmpty ? nil : "trash",
-                accentColor: accentColor,
-                onPrimaryAction: { onClose() },
-                onSecondaryAction: store.records.isEmpty ? nil : { isShowingClearConfirmation = true }
-            )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(
-                Button("") { onClose() }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    StudioSectionLabel("REHEARSAL ANALYTICS")
+                    HStack(spacing: 6) {
+                        Text("リハーサル履歴と振り返り")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(StudioPalette.inkPrimary)
+                        Text("\(store.records.count)/\(RehearsalHistoryStore.maxRecords)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(StudioPalette.inkTertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(StudioPalette.chassisBase, in: Capsule())
+                    }
+                }
+
+                Spacer()
+
+                if !store.records.isEmpty {
+                    Button(role: .destructive) {
+                        isShowingClearConfirmation = true
+                    } label: {
+                        Label("すべて削除", systemImage: "trash")
+                    }
+                    .buttonStyle(StudioButtonStyle(.destructive, accent: accentColor, compact: true))
+                    .confirmationDialog("すべてのリハーサル履歴を削除しますか？", isPresented: $isShowingClearConfirmation, titleVisibility: .visible) {
+                        Button("すべて削除", role: .destructive) {
+                            store.clearAll()
+                            selectedRecordID = nil
+                        }
+                        Button("キャンセル", role: .cancel) {}
+                    }
+                }
+
+                Button("閉じる", action: onClose)
+                    .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
                     .keyboardShortcut(.cancelAction)
-                    .hidden()
-            )
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
 
             StudioDivider(.horizontal, style: .etched)
 
@@ -259,13 +277,6 @@ public struct RehearsalHistorySheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(StudioPalette.shellSurface)
         .preferredColorScheme(.dark)
-        .confirmationDialog("すべてのリハーサル履歴を削除しますか？", isPresented: $isShowingClearConfirmation, titleVisibility: .visible) {
-            Button("すべて削除", role: .destructive) {
-                store.clearAll()
-                selectedRecordID = nil
-            }
-            Button("キャンセル", role: .cancel) {}
-        }
     }
 
     private func summaryCard(for record: RehearsalRecord, isLatest: Bool) -> some View {
