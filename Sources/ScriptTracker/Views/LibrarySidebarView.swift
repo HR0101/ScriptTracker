@@ -89,6 +89,7 @@ public struct LibrarySidebarView: View {
                 accent: settings.theme.accentColor,
                 compact: true
             )
+            .tutorialAnchor(.scriptLibrary)
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
 
@@ -127,27 +128,12 @@ public struct LibrarySidebarView: View {
     }
 
     private var engineStatusBadge: some View {
-        let isFallback = viewModel.asrCoordinator.isFallbackActive
-        let dotColor: Color = {
-            if viewModel.trackingState.isListening { return StudioPalette.onAirRed }
-            if isFallback || isLocalStarting { return StudioPalette.signalAmber }
-            return StudioPalette.inkTertiary
-        }()
-        let labelText: String = {
-            let base = isLocalStarting ? "LOCAL 起動中..." : viewModel.activeEngineTag
-            return viewModel.trackingState.isListening ? "ON AIR • \(base)" : base
-        }()
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 6, height: 6)
-            Text(labelText)
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                .tracking(1.0)
-                .foregroundStyle(viewModel.trackingState.isListening ? StudioPalette.onAirRed : (isFallback || isLocalStarting ? StudioPalette.signalAmber : StudioPalette.inkTertiary))
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
+        VisualEngineBadge(
+            engineType: settings.speechEngine,
+            isListening: viewModel.trackingState.isListening,
+            isStarting: isLocalStarting,
+            isFallback: viewModel.asrCoordinator.isFallbackActive
+        )
     }
 
     // MARK: - Primary Section
@@ -173,14 +159,13 @@ public struct LibrarySidebarView: View {
                         )
                         .animation(viewModel.trackingState.isListening ? ElasticMotion.squishRelease : ElasticMotion.liquidClose, value: viewModel.trackingState.isListening)
 
-                        VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
                             Text(viewModel.trackingState.isListening ? "音声追従を停止" : "音声追従を開始")
                                 .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(StudioPalette.inkPrimary)
-                            Text(viewModel.trackingState.isListening ? "LIVE VOICE TRACKING" : "STANDBY • READY")
-                                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                                .tracking(1.0)
-                                .foregroundStyle(viewModel.trackingState.isListening ? StudioPalette.onAirRed : StudioPalette.inkTertiary)
+                            if viewModel.trackingState.isListening {
+                                VisualStatusBeacon(state: .live, accent: StudioPalette.onAirRed, size: 6)
+                            }
                         }
 
                         Spacer()
@@ -222,6 +207,7 @@ public struct LibrarySidebarView: View {
             }
             .buttonStyle(SquishyPillButtonStyle(pressScaleX: 1.04, pressScaleY: 0.93))
             .help("音声追従を開始/一時停止 (⌘Return)")
+            .tutorialAnchor(.voiceTracking)
 
             // Custom Mode Switcher (Zero Picker(.segmented))
             StudioSegmentedControl(
@@ -233,6 +219,7 @@ public struct LibrarySidebarView: View {
                 accent: settings.theme.accentColor
             )
             .opacity(viewModel.trackingState.isListening ? 0.55 : 1.0)
+            .tutorialAnchor(.modeSwitcher)
 
             // Master Timecode + 24-Segment LED Gauge
             CountdownPillView(
@@ -245,6 +232,7 @@ public struct LibrarySidebarView: View {
                 onResetTimer: { viewModel.resetCountdown() },
                 onSelectMinutes: { viewModel.setTargetMinutes($0) }
             )
+            .tutorialAnchor(.countdownTimer)
         }
     }
 
@@ -257,7 +245,7 @@ public struct LibrarySidebarView: View {
                     title: "前の文",
                     systemImage: "chevron.up",
                     isActive: false,
-                    help: "前の文へ移動 (⌘↑)"
+                    help: "前の文へ移動 (⌘⌥↑)"
                 ) {
                     viewModel.previousSentence()
                 }
@@ -266,7 +254,7 @@ public struct LibrarySidebarView: View {
                     title: "次の文",
                     systemImage: "chevron.down",
                     isActive: false,
-                    help: "次の文へ移動 (⌘↓)"
+                    help: "次の文へ移動 (⌘⌥↓)"
                 ) {
                     viewModel.nextSentence()
                 }
@@ -292,6 +280,7 @@ public struct LibrarySidebarView: View {
                     }
                 }
             }
+            .tutorialAnchor(.actionDeckNav)
 
             HStack(spacing: 6) {
                 keycapTile(
@@ -305,25 +294,26 @@ public struct LibrarySidebarView: View {
                 }
 
                 keycapTile(
-                    title: "HUD",
+                    title: "カンペ",
                     systemImage: viewModel.isFloatingOverlayVisible ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle",
                     isActive: viewModel.isFloatingOverlayVisible,
                     tint: settings.theme.accentColor,
-                    help: "最前面フローティングHUDを表示/非表示 (⌘⇧F)"
+                    help: "最前面フローティングHUDを表示/非表示 (⌘⌥U)"
                 ) {
                     viewModel.toggleOverlay()
                 }
 
                 keycapTile(
-                    title: "ZEN",
+                    title: "集中",
                     systemImage: "arrow.up.left.and.arrow.down.right",
                     isActive: viewModel.isZenMode,
                     tint: settings.theme.accentColor,
-                    help: "Zen（集中）モード (⌘⇧Z)"
+                    help: "集中モード (⌘⌥Z)"
                 ) {
                     viewModel.toggleZenMode()
                 }
             }
+            .tutorialAnchor(.actionDeckTools)
 
             HStack(spacing: 6) {
                 keycapTile(
@@ -331,7 +321,7 @@ public struct LibrarySidebarView: View {
                     systemImage: "checklist.checked",
                     isActive: viewModel.isShowingPreflight,
                     tint: StudioPalette.signalEmerald,
-                    help: "本番前プリフライトチェック (⌘⇧P)"
+                    help: "本番前プリフライトチェック (⌘⌥P)"
                 ) {
                     viewModel.isShowingPreflight = true
                 }
@@ -341,7 +331,7 @@ public struct LibrarySidebarView: View {
                     systemImage: "bolt.bubble",
                     isActive: viewModel.isShowingQADrawer,
                     tint: settings.theme.accentColor,
-                    help: "想定Q&A・パニック要約ドロワー (⌘⇧Q)"
+                    help: "想定Q&A・パニック要約ドロワー (⌘⌥Q)"
                 ) {
                     viewModel.isShowingQADrawer = true
                 }
@@ -356,6 +346,7 @@ public struct LibrarySidebarView: View {
                     viewModel.isShowingVoiceTranscriber = true
                 }
             }
+            .tutorialAnchor(.actionDeckPrep)
         }
     }
 
@@ -428,11 +419,14 @@ public struct LibrarySidebarView: View {
                 Label("設定", systemImage: "slider.horizontal.3")
             }
             .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+            .tutorialAnchor(.settingsButton)
             .popover(isPresented: $isShowingSettings, arrowEdge: .trailing) {
                 SettingsPopoverView(
                     settings: settings,
                     audioDevices: viewModel.audioDevices,
-                    serverManager: viewModel.asrCoordinator.serverManager
+                    serverManager: viewModel.asrCoordinator.serverManager,
+                    updateManager: viewModel.updateManager,
+                    onReplayTutorial: { viewModel.replayOnboardingTutorial() }
                 )
             }
             .help("表示・音声・マイク設定")
@@ -444,7 +438,12 @@ public struct LibrarySidebarView: View {
     private var libraryTabView: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                StudioSearchField(text: $searchText, placeholder: "原稿を検索...", accent: settings.theme.accentColor)
+                StudioSearchField(
+                    text: $searchText,
+                    placeholder: "原稿を検索... (⌘⇧F)",
+                    accent: settings.theme.accentColor,
+                    focusTrigger: viewModel.sidebarSearchFocusTrigger
+                )
 
                 HStack(spacing: 6) {
                     Button {
@@ -493,16 +492,36 @@ public struct LibrarySidebarView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
 
-            ScrollView(showsIndicators: false) {
-                LazyVStack(spacing: 3) {
-                    ForEach(Array(filteredScripts.enumerated()), id: \.element.id) { idx, item in
-                        JellyRubberCard(appearIndex: idx) {
-                            savedScriptRow(item)
+            if filteredScripts.isEmpty && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(StudioPalette.inkTertiary)
+                    Text("“\(searchText)” に一致する原稿がありません")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(StudioPalette.inkSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                    Button("検索をクリア") {
+                        searchText = ""
+                        viewModel.sidebarSearchFocusTrigger &+= 1
+                    }
+                    .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.vertical, 24)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 3) {
+                        ForEach(Array(filteredScripts.enumerated()), id: \.element.id) { idx, item in
+                            JellyRubberCard(appearIndex: idx) {
+                                savedScriptRow(item)
+                            }
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
             }
         }
     }
@@ -642,7 +661,7 @@ public struct LibrarySidebarView: View {
     private var outlineTabView: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                StudioSectionLabel("CUE SHEET")
+                NativeSectionHeader("アウトライン", systemImage: "list.bullet.indent")
                 Spacer()
                 Text("\(viewModel.parsedScript.sentences.isEmpty ? 0 : viewModel.currentSentenceIndex + 1)/\(viewModel.parsedScript.sentences.count)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))

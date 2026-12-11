@@ -30,11 +30,16 @@ public struct VoiceRecorderTranscribeSheet: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(accent)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    StudioSectionLabel("VOICE TRANSCRIBER • \(viewModel.activeEngineTag)")
+                HStack(spacing: 8) {
                     Text("録音して全文を文字起こし")
                         .font(.system(size: 14.5, weight: .bold))
                         .foregroundStyle(StudioPalette.inkPrimary)
+                    VisualEngineBadge(
+                        engineType: settings.speechEngine,
+                        isListening: service.isRecording,
+                        isStarting: service.isTranscribing,
+                        isFallback: viewModel.asrCoordinator.isFallbackActive
+                    )
                 }
 
                 Spacer()
@@ -74,12 +79,13 @@ public struct VoiceRecorderTranscribeSheet: View {
                     .buttonStyle(StudioButtonStyle(service.isRecording ? .destructive : .primary, accent: accent))
                     .disabled(service.isTranscribing)
 
-                    // Timecode
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(service.isRecording ? "RECORDING" : (service.isTranscribing ? "TRANSCRIBING" : "DURATION"))
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .tracking(1.1)
-                            .foregroundStyle(service.isRecording ? accent : StudioPalette.inkTertiary)
+                    // Timecode (text-free status beacon + clock)
+                    HStack(spacing: 6) {
+                        VisualStatusBeacon(
+                            state: service.isRecording ? .live : (service.isTranscribing ? .starting : .idle),
+                            accent: accent,
+                            size: 6.5
+                        )
                         Text(formatClock(service.recordingDuration))
                             .font(.system(size: 20, weight: .bold, design: .monospaced))
                             .monospacedDigit()
@@ -111,23 +117,19 @@ public struct VoiceRecorderTranscribeSheet: View {
 
                 // Status / Progress strip
                 HStack(spacing: 8) {
-                    if service.isTranscribing {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.75)
-                    } else {
-                        Circle()
-                            .fill(service.errorMessage != nil ? StudioPalette.signalAmber : (service.isRecording ? accent : StudioPalette.inkTertiary))
-                            .frame(width: 6, height: 6)
-                    }
+                    VisualStatusBeacon(
+                        state: service.errorMessage != nil ? .warning : (service.isTranscribing ? .starting : (service.isRecording ? .live : .idle)),
+                        accent: accent,
+                        size: 6
+                    )
                     Text(service.errorMessage ?? service.statusMessage)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(service.errorMessage != nil ? StudioPalette.signalAmber : StudioPalette.inkSecondary)
                         .lineLimit(2)
                     Spacer()
                     if !service.transcribedText.isEmpty {
-                        Text("\(service.transcribedText.count) CHARS")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        Text("\(service.transcribedText.count)字")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(StudioPalette.inkTertiary)
                     }
                 }

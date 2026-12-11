@@ -28,13 +28,10 @@ public struct SpeechCoachReportSheet: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(accentColor)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    StudioSectionLabel("POST-SPEECH DIFF COACH")
-                    Text("スピーチ診断レポート — \(report.scriptTitle)")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundStyle(StudioPalette.inkPrimary)
-                        .lineLimit(1)
-                }
+                Text("スピーチ診断レポート — \(report.scriptTitle)")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(StudioPalette.inkPrimary)
+                    .lineLimit(1)
 
                 Spacer()
 
@@ -82,7 +79,7 @@ public struct SpeechCoachReportSheet: View {
 
                     // Filler breakdown
                     VStack(alignment: .leading, spacing: 8) {
-                        StudioSectionLabel("FILLER WORD BREAKDOWN")
+                        NativeSectionHeader("フィラー語の内訳", systemImage: "bubble.left.and.exclamationmark.bubble.right", accent: StudioPalette.signalAmber)
                         if report.fillerBreakdown.isEmpty {
                             Text("「えーと」「あのー」「um」などのフィラー語は検出されませんでした。")
                                 .font(.system(size: 12.5))
@@ -113,7 +110,7 @@ public struct SpeechCoachReportSheet: View {
 
                     // Skipped sentences
                     VStack(alignment: .leading, spacing: 8) {
-                        StudioSectionLabel("SKIPPED OR PARAPHRASED SENTENCES (\(report.skippedSentences.count))")
+                        NativeSectionHeader("読み飛ばし・言い換え候補 (\(report.skippedSentences.count))", systemImage: "arrow.turn.down.right", accent: accentColor)
                         if report.skippedSentences.isEmpty {
                             Text("すべての文が台本通りにカバーされています。")
                                 .font(.system(size: 12.5))

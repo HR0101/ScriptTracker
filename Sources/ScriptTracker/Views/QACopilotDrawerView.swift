@@ -117,11 +117,12 @@ public struct QACopilotDrawerView: View {
     public var onClose: () -> Void
 
     private enum Mode: String, CaseIterable, Hashable {
-        case qa = "想定 Q&A"
+        case structuredDeck = "構造化デッキ"
+        case qa = "メモ Q&A"
         case panicOutline = "パニック要約"
     }
 
-    @State private var selectedMode: Mode = .qa
+    @State private var selectedMode: Mode = .structuredDeck
     @State private var searchQuery: String = ""
     @State private var isAddingCard: Bool = false
     @State private var draftQuestion: String = ""
@@ -150,12 +151,9 @@ public struct QACopilotDrawerView: View {
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(accent)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    StudioSectionLabel("LIVE Q&A COPILOT & PANIC OUTLINE")
-                    Text("想定Q&A・即時ジャンプ要約")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundStyle(StudioPalette.inkPrimary)
-                }
+                Text("想定Q&A・即時ジャンプ要約")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(StudioPalette.inkPrimary)
 
                 Spacer()
 
@@ -165,7 +163,7 @@ public struct QACopilotDrawerView: View {
                     accent: accent,
                     compact: true
                 )
-                .frame(width: 230)
+                .frame(width: 310)
 
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
@@ -176,13 +174,22 @@ public struct QACopilotDrawerView: View {
 
             StudioDivider(.horizontal, style: .etched)
 
-            if selectedMode == .qa {
+            switch selectedMode {
+            case .structuredDeck:
+                StructuredQADrawerSectionView(
+                    knowledgeStore: viewModel.knowledgeStore,
+                    displayMonitor: viewModel.displayMonitor,
+                    accent: accent,
+                    onImportQADeckFile: { viewModel.importQADeckPanel(isListenerMode: false) },
+                    onImportListenerFile: { viewModel.importQADeckPanel(isListenerMode: true) }
+                )
+            case .qa:
                 qaTabContent
-            } else {
+            case .panicOutline:
                 panicOutlineContent
             }
         }
-        .frame(width: 740, height: 560)
+        .frame(width: 760, height: 560)
         .background(StudioPalette.shellSurface)
         .preferredColorScheme(.dark)
     }

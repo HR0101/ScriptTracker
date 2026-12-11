@@ -75,12 +75,9 @@ public struct ShortcutsGuideSheet: View {
                 Image(systemName: "command.square.fill")
                     .font(.system(size: 20))
                     .foregroundStyle(accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    StudioSectionLabel("QUICK REFERENCE")
-                    Text("ショートカット & キュー / TeX ガイド")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(StudioPalette.inkPrimary)
-                }
+                Text("ショートカット & キュー / TeX ガイド")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(StudioPalette.inkPrimary)
                 Spacer()
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.primary, accent: accentColor, compact: true))
@@ -93,31 +90,43 @@ public struct ShortcutsGuideSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
-                    StudioSectionLabel("KEYBOARD SHORTCUTS")
+                    NativeSectionHeader("キーボードショートカット", systemImage: "keyboard", accent: accentColor)
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         JellyRubberCard(appearIndex: 0) {
-                            shortcutCard("音声追従 & タイマー", items: [
-                                ("音声追従 開始 / 一時停止", "⌘↩"),
-                                ("デモ再生 開始 / 停止", "⌘⇧D"),
-                                ("先頭にリセット", "⌘R"),
-                                ("記録してリセット", "⌘⇧R")
+                            shortcutCard("検索・編集", items: [
+                                ("取り消す / やり直す", "⌘Z / ⌘⇧Z"),
+                                ("原稿内を検索", "⌘F"),
+                                ("検索と置換", "⌘⌥F"),
+                                ("次を検索 / 前を検索", "⌘G / ⌘⇧G"),
+                                ("サイドバー原稿検索", "⌘⇧F")
                             ])
                         }
                         JellyRubberCard(appearIndex: 1) {
-                            shortcutCard("ナビゲーション & 表示", items: [
-                                ("前の文 / 次の文へ移動", "⌘↑ / ⌘↓"),
-                                ("最前面 HUD 表示切替", "⌘⇧F"),
-                                ("Zen（集中）モード切替", "⌘⇧Z"),
-                                ("カウントダウン開始/停止", "⌘T")
+                            shortcutCard("表示・サイズ", items: [
+                                ("文字サイズ 拡大 / 縮小", "⌘+ / ⌘-"),
+                                ("文字サイズ リセット", "⌘0"),
+                                ("編集 / 発表表示切替", "⌘⌥E"),
+                                ("インスペクター切替", "⌘⌥I"),
+                                ("HUD / Zen モード", "⌘⌥U / ⌘⌥Z")
                             ])
                         }
                         JellyRubberCard(appearIndex: 2) {
+                            shortcutCard("音声追従 & 進行", items: [
+                                ("音声追従 開始 / 一時停止", "⌘↩"),
+                                ("デモ再生 / タイマー", "⌘⇧D / ⌘T"),
+                                ("前の文 / 次の文へ移動", "⌘⌥↑ / ⌘⌥↓"),
+                                ("リセット / 記録戻す", "⌘R / ⌘⇧R"),
+                                ("診断前 / Q&A / 録音文字", "⌘⌥P / ⌘⌥Q / ⌘⇧M")
+                            ])
+                        }
+                        JellyRubberCard(appearIndex: 3) {
                             shortcutCard("原稿作成 & 保存", items: [
                                 ("新しい原稿を作成", "⌘N"),
-                                ("原稿を保存（外部上書き）", "⌘S"),
+                                ("クリップボードから作成", "⌘⌥N"),
                                 ("外部ファイルを開く", "⌘O"),
-                                ("編集 / 発表モード切替", "⌘E")
+                                ("現在の原稿を複製", "⌘D"),
+                                ("保存 / 別名 / 時刻付MD", "⌘S / ⌘⇧S / ⌘⇧E")
                             ])
                         }
                     }
@@ -125,12 +134,7 @@ public struct ShortcutsGuideSheet: View {
                     StudioDivider(.horizontal, style: .etched)
 
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            StudioSectionLabel("CUES & TEX FORMULAS")
-                            Text("演出キューと TeX 数式の書き方例")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(StudioPalette.inkPrimary)
-                        }
+                        NativeSectionHeader("演出キューと TeX 数式の書き方例", systemImage: "function", accent: accentColor)
                         Spacer()
                         Button(copiedSample ? "コピー済み" : "例文をコピー") {
                             NSPasteboard.general.clearContents()

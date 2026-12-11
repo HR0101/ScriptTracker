@@ -44,20 +44,35 @@ public final class AudioDeviceManager: ObservableObject {
     }
 
     public func openSoundInputSettings() {
-        openSystemSettings(urlString: "x-apple.systempreferences:com.apple.Sound-Settings.extension")
+        openSystemSettings(candidates: [
+            "x-apple.systempreferences:com.apple.Sound-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.sound?input"
+        ])
     }
 
     public func openPrivacyMicSettings() {
-        openSystemSettings(urlString: "x-apple.preference.security?Privacy_Microphone")
+        openSystemSettings(candidates: [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
+        ])
     }
 
     public func openPrivacySpeechSettings() {
-        openSystemSettings(urlString: "x-apple.preference.security?Privacy_SpeechRecognition")
+        openSystemSettings(candidates: [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_SpeechRecognition"
+        ])
     }
 
-    private func openSystemSettings(urlString: String) {
-        guard let url = URL(string: urlString) else { return }
-        NSWorkspace.shared.open(url)
+    private func openSystemSettings(candidates: [String]) {
+        for urlString in candidates {
+            if let url = URL(string: urlString), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+        if let fallbackURL = URL(string: "x-apple.systempreferences:") {
+            NSWorkspace.shared.open(fallbackURL)
+        }
     }
 
     private nonisolated static func enumerateInputDevicesSnapshot() -> (devices: [AudioInputDevice], defaultName: String) {

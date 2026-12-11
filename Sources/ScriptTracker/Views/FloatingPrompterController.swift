@@ -244,19 +244,14 @@ struct FloatingPrompterHUDView: View {
                 .foregroundStyle(StudioPalette.inkSecondary)
                 .lineLimit(1)
 
-            // Camera eye-line marker + screen-share shield badge
-            HStack(spacing: 4) {
-                Image(systemName: "eye.slash.fill")
-                    .font(.system(size: 8.5))
-                Text("CAM")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .tracking(1.0)
-            }
-            .foregroundStyle(StudioPalette.inkTertiary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color.white.opacity(0.05)))
-            .help("画面共有・録画には映り込みません")
+            // Screen-share privacy shield icon (text-free)
+            Image(systemName: "eye.slash.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(StudioPalette.inkTertiary)
+                .frame(width: 20, height: 18)
+                .background(Capsule().fill(Color.white.opacity(0.06)))
+                .help("画面共有・録画には映り込みません")
+                .accessibilityLabel("画面共有・録画から非表示")
 
             Spacer()
 
@@ -386,21 +381,25 @@ struct FloatingPrompterHUDView: View {
             )
 
             HStack(spacing: 6) {
-                Circle()
-                    .fill(isTrackingActive ? accentColor : StudioPalette.inkTertiary.opacity(0.4))
-                    .frame(width: 5, height: 5)
-                Text(viewModel.recognizedTail.isEmpty ? "音声待機中..." : viewModel.recognizedTail)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(StudioPalette.inkSecondary.opacity(0.78))
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                VisualStatusBeacon(
+                    state: viewModel.trackingState.isListening ? .live : (viewModel.isDemoRunning ? .demo : .idle),
+                    accent: accentColor,
+                    size: 5.5
+                )
+                if !viewModel.recognizedTail.isEmpty {
+                    Text(viewModel.recognizedTail)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(StudioPalette.inkSecondary.opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
         }
     }
 
     private var currentSectionTitle: String {
         if let title = viewModel.currentSentence?.sectionTitle, !title.isEmpty { return title }
-        return viewModel.currentTitle.isEmpty ? "PROMPTER HUD" : viewModel.currentTitle
+        return viewModel.currentTitle.isEmpty ? "無題の原稿" : viewModel.currentTitle
     }
 
     private var formattedCountdownTime: String {

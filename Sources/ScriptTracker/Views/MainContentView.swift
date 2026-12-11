@@ -8,6 +8,7 @@ public struct MainContentView: View {
     @State private var isShowingHistory = false
     @State private var isShowingShortcuts = false
     @State private var isDropTargeted = false
+    @State private var didScheduleInitialTutorial = false
 
     public init(viewModel: ScriptTrackerViewModel, settings: AppSettings) {
         self.viewModel = viewModel
@@ -41,10 +42,35 @@ public struct MainContentView: View {
                         if !viewModel.isZenMode {
                             minimalTopHeader
                             StudioDivider(.horizontal, style: .hairline)
+                            UpdateAvailableBannerView(
+                                updateManager: viewModel.updateManager,
+                                accentColor: settings.theme.accentColor,
+                                onDismissForVersion: { tag in
+                                    viewModel.skipUpdateTag(tag)
+                                }
+                            )
                         }
 
                         if let errorMessage = viewModel.errorMessage, !errorMessage.isEmpty {
                             errorBanner(message: errorMessage)
+                        }
+
+                        if !viewModel.isZenMode && !viewModel.isEditing {
+                            VStack(spacing: 4) {
+                                StructuredImportSummaryStrip(
+                                    knowledgeStore: viewModel.knowledgeStore,
+                                    accent: settings.theme.accentColor,
+                                    onOpenQADrawer: { viewModel.isShowingQADrawer = true }
+                                )
+                                PaceAdjustmentBannerView(
+                                    knowledgeStore: viewModel.knowledgeStore,
+                                    metrics: viewModel.metrics,
+                                    currentSectionTitle: viewModel.currentSentence?.sectionTitle,
+                                    accent: settings.theme.accentColor
+                                )
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.top, 4)
                         }
 
                         if viewModel.isEditing {
@@ -158,6 +184,22 @@ public struct MainContentView: View {
             handleDrop(providers: providers)
         }
         .overlay {
+            ElasticSheetOverlay(
+                isPresented: Binding(
+                    get: { viewModel.updateManager.isShowingUpdateSheet },
+                    set: { viewModel.updateManager.isShowingUpdateSheet = $0 }
+                ),
+                maxWidth: 560,
+                maxHeight: 540
+            ) {
+                UpdateDetailSheetView(
+                    updateManager: viewModel.updateManager,
+                    accentColor: settings.theme.accentColor,
+                    onClose: { viewModel.updateManager.isShowingUpdateSheet = false }
+                )
+            }
+        }
+        .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(settings.theme.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8]))
@@ -172,6 +214,28 @@ public struct MainContentView: View {
                             .overlay(Capsule().strokeBorder(settings.theme.accentColor.opacity(0.5), lineWidth: 1))
                     )
                     .padding(12)
+            }
+        }
+        .overlayPreferenceValue(TutorialAnchorBoundsKey.self) { anchors in
+            if viewModel.tutorialController.isPresented {
+                OnboardingSpotlightOverlay(
+                    controller: viewModel.tutorialController,
+                    anchors: anchors,
+                    accentColor: settings.theme.accentColor
+                )
+                .transition(.opacity)
+            }
+        }
+        .onAppear {
+            guard !didScheduleInitialTutorial else { return }
+            didScheduleInitialTutorial = true
+            guard !settings.hasCompletedOnboardingTutorial else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(550))
+                guard !settings.hasCompletedOnboardingTutorial else { return }
+                settings.showSidebar = true
+                viewModel.isZenMode = false
+                viewModel.tutorialController.startIfNeeded(hasCompleted: settings.hasCompletedOnboardingTutorial)
             }
         }
     }
@@ -203,24 +267,11 @@ public struct MainContentView: View {
                 .lineLimit(1)
 
             if viewModel.trackingState.isListening || viewModel.isDemoRunning {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(viewModel.isDemoRunning ? StudioPalette.signalAmber : StudioPalette.onAirRed)
-                        .frame(width: 6, height: 6)
-                    Text(viewModel.isDemoRunning ? "DEMO" : "ON AIR")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .tracking(1.0)
-                        .foregroundStyle(viewModel.isDemoRunning ? StudioPalette.signalAmber : StudioPalette.onAirRed)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule().fill((viewModel.isDemoRunning ? StudioPalette.signalAmber : StudioPalette.onAirRed).opacity(0.16))
+                VisualLivePill(
+                    isDemo: viewModel.isDemoRunning,
+                    audioLevel: viewModel.audioLevel,
+                    accent: settings.theme.accentColor
                 )
-                .overlay(
-                    Capsule().strokeBorder(viewModel.isDemoRunning ? StudioPalette.signalAmber : StudioPalette.onAirRed, lineWidth: 1)
-                )
-                .clipShape(Capsule())
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
 
@@ -239,10 +290,12 @@ public struct MainContentView: View {
     // MARK: - Floating Live Transcript Island (Zero Buttons)
 
     private var whisperTranscriptIsland: some View {
-        HStack(spacing: 9) {
-            Circle()
-                .fill(viewModel.trackingState.isListening || viewModel.isDemoRunning ? settings.theme.accentColor : StudioPalette.inkTertiary)
-                .frame(width: 6, height: 6)
+        HStack(spacing: 8) {
+            VisualStatusBeacon(
+                state: viewModel.trackingState.isListening ? .live : (viewModel.isDemoRunning ? .demo : .idle),
+                accent: settings.theme.accentColor,
+                size: 6
+            )
 
             Text(viewModel.recognizedTail.isEmpty ? "話し始めるとここにリアルタイム認識が表示されます" : viewModel.recognizedTail)
                 .font(.system(size: 11, design: .monospaced))
@@ -282,16 +335,90 @@ public struct MainContentView: View {
         .background(StudioPalette.onAirRed.opacity(0.14))
     }
 
+    private static let maxDroppedFileSizeBytes: Int = 5 * 1024 * 1024
+
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    guard let data = item as? Data,
-                          let url = URL(dataRepresentation: data, relativeTo: nil),
-                          let content = try? String(contentsOf: url, encoding: .utf8) else { return }
-                    let title = url.deletingPathExtension().lastPathComponent
-                    Task { @MainActor in
-                        viewModel.importDroppedFile(title: title, content: content, filePath: url.path)
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+                    if let error {
+                        Task { @MainActor in
+                            viewModel.errorMessage = "ファイルの読み込みに失敗しました: \(error.localizedDescription)"
+                        }
+                        return
+                    }
+
+                    let resolvedURL: URL?
+                    if let data = item as? Data {
+                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolvedURL = url
+                    } else if let nsURL = item as? NSURL {
+                        resolvedURL = nsURL as URL
+                    } else {
+                        resolvedURL = nil
+                    }
+
+                    guard let fileURL = resolvedURL, fileURL.isFileURL else {
+                        Task { @MainActor in
+                            viewModel.errorMessage = "有効なローカルファイルURLを取得できませんでした。"
+                        }
+                        return
+                    }
+
+                    let didStartAccessing = fileURL.startAccessingSecurityScopedResource()
+                    defer {
+                        if didStartAccessing {
+                            fileURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
+
+                    do {
+                        let resourceValues = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        guard resourceValues.isRegularFile == true else {
+                            Task { @MainActor in
+                                viewModel.errorMessage = "フォルダや特殊ファイルは読み込めません。通常のテキストファイルをドロップしてください。"
+                            }
+                            return
+                        }
+                        guard let fileSize = resourceValues.fileSize else {
+                            Task { @MainActor in
+                                viewModel.errorMessage = "ファイルサイズを取得できないため読み込みを中止しました。"
+                            }
+                            return
+                        }
+                        let urlVerdict = KnowledgeFileSecurityGuard.validateForReadOnlyImport(url: fileURL, fileSize: fileSize)
+                        if case .rejected(let reason) = urlVerdict {
+                            Task { @MainActor in
+                                viewModel.errorMessage = reason
+                            }
+                            return
+                        }
+
+                        let fileData = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
+                        let dataVerdict = KnowledgeFileSecurityGuard.validateTextData(fileData)
+                        if case .rejected(let reason) = dataVerdict {
+                            Task { @MainActor in
+                                viewModel.errorMessage = reason
+                            }
+                            return
+                        }
+                        guard let content = String(data: fileData, encoding: .utf8) else {
+                            Task { @MainActor in
+                                viewModel.errorMessage = "UTF-8以外の文字コードのため読み込みを拒否しました。UTF-8形式で保存してから再度お試しください。"
+                            }
+                            return
+                        }
+
+                        let title = fileURL.deletingPathExtension().lastPathComponent
+                        Task { @MainActor in
+                            viewModel.errorMessage = nil
+                            viewModel.importDroppedFile(title: title, content: content, filePath: fileURL.path)
+                        }
+                    } catch {
+                        Task { @MainActor in
+                            viewModel.errorMessage = "ファイルの検証または読み込みに失敗しました: \(error.localizedDescription)"
+                        }
                     }
                 }
                 return true
@@ -302,7 +429,10 @@ public struct MainContentView: View {
                         Task { @MainActor in
                             viewModel.importDroppedFile(title: "ドロップされた原稿", content: text, filePath: nil)
                         }
-                    } else if let data = item as? Data, let text = String(data: data, encoding: .utf8) {
+                    } else if let data = item as? Data,
+                              data.count <= Self.maxDroppedFileSizeBytes,
+                              !data.contains(0x00),
+                              let text = String(data: data, encoding: .utf8) {
                         Task { @MainActor in
                             viewModel.importDroppedFile(title: "ドロップされた原稿", content: text, filePath: nil)
                         }

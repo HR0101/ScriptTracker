@@ -592,12 +592,19 @@ public struct StudioSearchField: View {
     @Binding private var text: String
     private let placeholder: String
     private let accent: Color
+    private let focusTrigger: Int
     @FocusState private var isFocused: Bool
 
-    public init(text: Binding<String>, placeholder: String = "原稿を検索...", accent: Color = StudioPalette.obsidianPurple) {
+    public init(
+        text: Binding<String>,
+        placeholder: String = "原稿を検索...",
+        accent: Color = StudioPalette.obsidianPurple,
+        focusTrigger: Int = 0
+    ) {
         self._text = text
         self.placeholder = placeholder
         self.accent = accent
+        self.focusTrigger = focusTrigger
     }
 
     public var body: some View {
@@ -612,10 +619,18 @@ public struct StudioSearchField: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(StudioPalette.inkPrimary)
                 .focused($isFocused)
+                .onExitCommand {
+                    if !text.isEmpty {
+                        text = ""
+                    } else {
+                        isFocused = false
+                    }
+                }
 
             if !text.isEmpty {
                 Button {
                     text = ""
+                    isFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
@@ -638,6 +653,9 @@ public struct StudioSearchField: View {
                 )
         )
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .onChange(of: focusTrigger) { _, _ in
+            isFocused = true
+        }
     }
 }
 

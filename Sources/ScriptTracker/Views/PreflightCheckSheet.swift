@@ -35,19 +35,11 @@ public struct PreflightCheckSheet: View {
     private enum CheckStatus {
         case ok, warn, error
 
-        var color: Color {
+        var severity: VisualCheckSeverity {
             switch self {
-            case .ok: return StudioPalette.signalEmerald
-            case .warn: return StudioPalette.signalAmber
-            case .error: return StudioPalette.onAirRed
-            }
-        }
-
-        var label: String {
-            switch self {
-            case .ok: return "READY"
-            case .warn: return "CHECK"
-            case .error: return "ACTION"
+            case .ok: return .ok
+            case .warn: return .warning
+            case .error: return .error
             }
         }
     }
@@ -59,12 +51,9 @@ public struct PreflightCheckSheet: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(accent)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    StudioSectionLabel("PRE-FLIGHT STAGE CHECK")
-                    Text("本番前 4項目プリフライトチェック")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundStyle(StudioPalette.inkPrimary)
-                }
+                Text("本番前 4項目チェック")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(StudioPalette.inkPrimary)
 
                 Spacer()
 
@@ -228,15 +217,7 @@ public struct PreflightCheckSheet: View {
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(StudioPalette.inkPrimary)
                 Spacer()
-                HStack(spacing: 5) {
-                    Circle().fill(status.color).frame(width: 6, height: 6)
-                    Text(status.label)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(status.color)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(status.color.opacity(0.15)))
+                VisualCheckGlyph(severity: status.severity)
             }
 
             Text(detail)

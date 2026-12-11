@@ -51,15 +51,42 @@ struct ScriptTrackerApp: App {
                         didConfigureASRLifecycle = true
                         let vm = viewModel
                         appDelegate.onWillTerminate = { [weak vm] in
+                            vm?.flushPendingSave()
                             vm?.purgeAllEphemeralSpeechCaches()
                             vm?.asrCoordinator.serverManager.stopSynchronously()
                         }
                         vm.asrCoordinator.prewarmIfNeeded(settings: settings)
+                        if settings.autoCheckForUpdates {
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(3))
+                                await vm.checkForUpdates(userInitiated: false)
+                            }
+                        }
                     }
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("アップデートを確認...") {
+                    Task {
+                        await viewModel.checkForUpdates(userInitiated: true)
+                    }
+                }
+            }
+
+            CommandGroup(replacing: .help) {
+                Button("初回チュートリアルをもう一度見る") {
+                    viewModel.replayOnboardingTutorial()
+                }
+                Divider()
+                Button("アップデートを確認...") {
+                    Task {
+                        await viewModel.checkForUpdates(userInitiated: true)
+                    }
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("新しい原稿を作成") {
                     viewModel.createNewBlankScript(openEditor: true)
@@ -69,7 +96,7 @@ struct ScriptTrackerApp: App {
                 Button("クリップボードから新規原稿を作成") {
                     viewModel.createScriptFromClipboard()
                 }
-                .keyboardShortcut("v", modifiers: [.command, .shift])
+                .keyboardShortcut("n", modifiers: [.command, .option])
 
                 Divider()
 
@@ -78,6 +105,11 @@ struct ScriptTrackerApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
+                Button("現在の原稿を複製") {
+                    viewModel.duplicateCurrentScript()
+                }
+                .keyboardShortcut("d", modifiers: .command)
+
                 Button("スライド (.pptx / Marp .md) から取り込み...") {
                     viewModel.importSlideDeckPanel()
                 }
@@ -85,6 +117,8 @@ struct ScriptTrackerApp: App {
                 Button("起動中の Keynote から発表者ノートを取り込み") {
                     viewModel.importFromKeynote()
                 }
+
+                Divider()
 
                 Button("保存") {
                     viewModel.saveCurrentScript()
@@ -100,6 +134,77 @@ struct ScriptTrackerApp: App {
                     viewModel.exportTimedScript()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+
+            // 標準の ⌘Z / ⌘⇧Z（取り消す / やり直す）はシステムに委譲し、検索・置換系を追加
+            CommandGroup(after: .undoRedo) {
+                Divider()
+
+                Button("原稿内を検索") {
+                    viewModel.openFindBar(withReplace: false)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("検索と置換") {
+                    viewModel.openFindBar(withReplace: true)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+
+                Button("次を検索") {
+                    viewModel.findNext()
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Button("前を検索") {
+                    viewModel.findPrevious()
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("サイドバー原稿検索にフォーカス") {
+                    viewModel.focusSidebarSearch()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("表示") {
+                Button("文字サイズを拡大") {
+                    viewModel.zoomIn()
+                }
+                .keyboardShortcut("=", modifiers: .command)
+
+                Button("文字サイズを縮小") {
+                    viewModel.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("文字サイズをリセット") {
+                    viewModel.zoomReset()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                Button(viewModel.isEditing ? "発表表示へ切替" : "原稿編集へ切替") {
+                    viewModel.isEditing.toggle()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+
+                Button(viewModel.isShowingInspector ? "インスペクターを隠す" : "インスペクターを表示") {
+                    viewModel.isShowingInspector.toggle()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Button(viewModel.isFloatingOverlayVisible ? "最前面HUDを閉じる" : "最前面HUDを表示") {
+                    viewModel.toggleOverlay()
+                }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+
+                Button(viewModel.isZenMode ? "Zenモードを解除" : "Zen（集中）モード") {
+                    viewModel.toggleZenMode()
+                }
+                .keyboardShortcut("z", modifiers: [.command, .option])
             }
 
             CommandMenu("プレゼン追従") {
@@ -123,12 +228,12 @@ struct ScriptTrackerApp: App {
                 Button("前の文へ") {
                     viewModel.previousSentence()
                 }
-                .keyboardShortcut(.upArrow, modifiers: .command)
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
 
                 Button("次の文へ") {
                     viewModel.nextSentence()
                 }
-                .keyboardShortcut(.downArrow, modifiers: .command)
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
 
                 Button("先頭にリセット") {
                     viewModel.resetProgress()
@@ -142,23 +247,6 @@ struct ScriptTrackerApp: App {
 
                 Divider()
 
-                Button(viewModel.isEditing ? "発表表示へ切替" : "原稿編集へ切替") {
-                    viewModel.isEditing.toggle()
-                }
-                .keyboardShortcut("e", modifiers: .command)
-
-                Button(viewModel.isFloatingOverlayVisible ? "最前面HUDを閉じる" : "最前面HUDを表示") {
-                    viewModel.toggleOverlay()
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-
-                Button(viewModel.isZenMode ? "Zenモードを解除" : "Zen（集中）モード") {
-                    viewModel.toggleZenMode()
-                }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-
-                Divider()
-
                 Button("録音して全文文字起こし...") {
                     viewModel.isShowingVoiceTranscriber = true
                 }
@@ -167,12 +255,12 @@ struct ScriptTrackerApp: App {
                 Button("本番前プリフライトチェック...") {
                     viewModel.isShowingPreflight = true
                 }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .keyboardShortcut("p", modifiers: [.command, .option])
 
                 Button("想定Q&A・パニック要約...") {
                     viewModel.isShowingQADrawer.toggle()
                 }
-                .keyboardShortcut("q", modifiers: [.command, .shift])
+                .keyboardShortcut("q", modifiers: [.command, .option])
 
                 Button(settings.isInterviewCueMode ? "通常プロンプターHUDへ切替" : "要点キューモード（カメラ直下）") {
                     viewModel.setInterviewCueMode(!settings.isInterviewCueMode)

@@ -4,13 +4,15 @@ import Foundation
 @MainActor
 public final class AppSettings: ObservableObject {
     public static let fontSizeRange: ClosedRange<Double> = 18...56
+    public static let editorFontSizeRange: ClosedRange<Double> = 12...32
     public static let lineSpacingRange: ClosedRange<Double> = 4...32
     public static let maxCharsPerLineRange: ClosedRange<Double> = 14...40
     public static let overlayOpacityRange: ClosedRange<Double> = 0.45...1.0
     public static let targetDurationMinutesRange: ClosedRange<Double> = 1...60
 
-    private enum Defaults {
-        static let fontSize: Double = 30
+    public enum Defaults {
+        public static let fontSize: Double = 30
+        public static let editorFontSize: Double = 15.5
         static let lineSpacing: Double = 14
         static let maxCharsPerLine: Double = 22
         static let language: ScriptLanguage = .japanese
@@ -37,10 +39,14 @@ public final class AppSettings: ObservableObject {
         static let isInterviewCueMode: Bool = false
         static let hudClickThroughEnabled: Bool = false
         static let hideAllWindowsFromCapture: Bool = true
+        public static let hasCompletedOnboardingTutorial: Bool = false
+        public static let autoCheckForUpdates: Bool = true
+        public static let skippedUpdateTag: String = ""
     }
 
     private enum Keys {
         static let fontSize = "scriptTracker.settings.fontSize"
+        static let editorFontSize = "scriptTracker.settings.editorFontSize"
         static let lineSpacing = "scriptTracker.settings.lineSpacing"
         static let maxCharsPerLine = "scriptTracker.settings.maxCharsPerLine"
         static let language = "scriptTracker.settings.language"
@@ -67,6 +73,9 @@ public final class AppSettings: ObservableObject {
         static let isInterviewCueMode = "scriptTracker.settings.isInterviewCueMode"
         static let hudClickThroughEnabled = "scriptTracker.settings.hudClickThroughEnabled"
         static let hideAllWindowsFromCapture = "scriptTracker.settings.hideAllWindowsFromCapture"
+        static let hasCompletedOnboardingTutorial = "scriptTracker.settings.hasCompletedOnboardingTutorial"
+        static let autoCheckForUpdates = "scriptTracker.settings.autoCheckForUpdates"
+        static let skippedUpdateTag = "scriptTracker.settings.skippedUpdateTag"
     }
 
     private let userDefaults: UserDefaults
@@ -78,6 +87,15 @@ public final class AppSettings: ObservableObject {
             if clamped != fontSize { fontSize = clamped; return }
             guard !isRestoring else { return }
             userDefaults.set(clamped, forKey: Keys.fontSize)
+        }
+    }
+
+    @Published public var editorFontSize: Double {
+        didSet {
+            let clamped = Self.clamp(editorFontSize, to: Self.editorFontSizeRange)
+            if clamped != editorFontSize { editorFontSize = clamped; return }
+            guard !isRestoring else { return }
+            userDefaults.set(clamped, forKey: Keys.editorFontSize)
         }
     }
 
@@ -273,6 +291,27 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var hasCompletedOnboardingTutorial: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(hasCompletedOnboardingTutorial, forKey: Keys.hasCompletedOnboardingTutorial)
+        }
+    }
+
+    @Published public var autoCheckForUpdates: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(autoCheckForUpdates, forKey: Keys.autoCheckForUpdates)
+        }
+    }
+
+    @Published public var skippedUpdateTag: String {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(skippedUpdateTag, forKey: Keys.skippedUpdateTag)
+        }
+    }
+
     public var localCohereEndpointURL: URL? {
         var components = URLComponents()
         components.scheme = "http"
@@ -291,6 +330,7 @@ public final class AppSettings: ObservableObject {
         self.isRestoring = true
 
         let storedFontSize = (userDefaults.object(forKey: Keys.fontSize) as? Double) ?? Defaults.fontSize
+        let storedEditorFontSize = (userDefaults.object(forKey: Keys.editorFontSize) as? Double) ?? Defaults.editorFontSize
         let storedLineSpacing = (userDefaults.object(forKey: Keys.lineSpacing) as? Double) ?? Defaults.lineSpacing
         let storedMaxChars = (userDefaults.object(forKey: Keys.maxCharsPerLine) as? Double) ?? Defaults.maxCharsPerLine
         let storedOpacity = (userDefaults.object(forKey: Keys.overlayOpacity) as? Double) ?? Defaults.overlayOpacity
@@ -298,6 +338,7 @@ public final class AppSettings: ObservableObject {
         let storedPort = (userDefaults.object(forKey: Keys.cohereLocalPort) as? Int) ?? Defaults.cohereLocalPort
 
         self.fontSize = Self.clamp(storedFontSize, to: Self.fontSizeRange)
+        self.editorFontSize = Self.clamp(storedEditorFontSize, to: Self.editorFontSizeRange)
         self.lineSpacing = Self.clamp(storedLineSpacing, to: Self.lineSpacingRange)
         self.maxCharsPerLine = Self.clamp(storedMaxChars, to: Self.maxCharsPerLineRange)
         self.language = userDefaults.string(forKey: Keys.language)
@@ -332,12 +373,16 @@ public final class AppSettings: ObservableObject {
         self.isInterviewCueMode = (userDefaults.object(forKey: Keys.isInterviewCueMode) as? Bool) ?? Defaults.isInterviewCueMode
         self.hudClickThroughEnabled = (userDefaults.object(forKey: Keys.hudClickThroughEnabled) as? Bool) ?? Defaults.hudClickThroughEnabled
         self.hideAllWindowsFromCapture = (userDefaults.object(forKey: Keys.hideAllWindowsFromCapture) as? Bool) ?? Defaults.hideAllWindowsFromCapture
+        self.hasCompletedOnboardingTutorial = (userDefaults.object(forKey: Keys.hasCompletedOnboardingTutorial) as? Bool) ?? Defaults.hasCompletedOnboardingTutorial
+        self.autoCheckForUpdates = (userDefaults.object(forKey: Keys.autoCheckForUpdates) as? Bool) ?? Defaults.autoCheckForUpdates
+        self.skippedUpdateTag = userDefaults.string(forKey: Keys.skippedUpdateTag) ?? Defaults.skippedUpdateTag
 
         self.isRestoring = false
     }
 
     public func resetToDefaults() {
         fontSize = Defaults.fontSize
+        editorFontSize = Defaults.editorFontSize
         lineSpacing = Defaults.lineSpacing
         maxCharsPerLine = Defaults.maxCharsPerLine
         language = Defaults.language
@@ -363,6 +408,8 @@ public final class AppSettings: ObservableObject {
         isInterviewCueMode = Defaults.isInterviewCueMode
         hudClickThroughEnabled = Defaults.hudClickThroughEnabled
         hideAllWindowsFromCapture = Defaults.hideAllWindowsFromCapture
+        autoCheckForUpdates = Defaults.autoCheckForUpdates
+        skippedUpdateTag = Defaults.skippedUpdateTag
     }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {

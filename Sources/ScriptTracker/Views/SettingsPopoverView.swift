@@ -5,6 +5,10 @@ public struct SettingsPopoverView: View {
     @ObservedObject public var settings: AppSettings
     @ObservedObject public var audioDevices: AudioDeviceManager
     @ObservedObject public var serverManager: CohereLocalServerManager
+    public var updateManager: AppUpdateManager?
+    public var onReplayTutorial: (() -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
 
     private let cohereModels: [(id: String, label: String)] = [
         ("cohere-transcribe-2.0-nano", "2.0 Nano (450M)"),
@@ -14,19 +18,25 @@ public struct SettingsPopoverView: View {
     public init(
         settings: AppSettings,
         audioDevices: AudioDeviceManager,
-        serverManager: CohereLocalServerManager
+        serverManager: CohereLocalServerManager,
+        updateManager: AppUpdateManager? = nil,
+        onReplayTutorial: (() -> Void)? = nil
     ) {
         self.settings = settings
         self.audioDevices = audioDevices
         self.serverManager = serverManager
+        self.updateManager = updateManager
+        self.onReplayTutorial = onReplayTutorial
     }
 
     public var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        StudioSectionLabel("CONSOLE CONFIG")
+                    HStack(spacing: 7) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(settings.theme.accentColor)
                         Text("表示・音声設定")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(StudioPalette.inkPrimary)
@@ -42,7 +52,7 @@ public struct SettingsPopoverView: View {
 
                 // ASR エンジン選択（Apple 純正 / Cohere Transcribe 2）
                 VStack(alignment: .leading, spacing: 8) {
-                    StudioSectionLabel("ASR ENGINE (SPEECH-TO-TEXT)")
+                    NativeSectionHeader("音声認識エンジン", systemImage: "waveform")
                     StudioSegmentedControl(
                         selection: $settings.speechEngine,
                         items: SpeechEngineType.allCases.map {
@@ -113,7 +123,7 @@ public struct SettingsPopoverView: View {
 
                 // 認識言語
                 VStack(alignment: .leading, spacing: 7) {
-                    StudioSectionLabel("SPEECH LANGUAGE")
+                    NativeSectionHeader("認識言語", systemImage: "globe")
                     StudioSegmentedControl(
                         selection: $settings.language,
                         items: ScriptLanguage.allCases.map {
@@ -125,7 +135,7 @@ public struct SettingsPopoverView: View {
 
                 // ハイライトカラー
                 VStack(alignment: .leading, spacing: 8) {
-                    StudioSectionLabel("ACCENT SIGNAL")
+                    NativeSectionHeader("アクセントカラー", systemImage: "paintpalette")
                     HStack(spacing: 12) {
                         ForEach(HighlightTheme.allCases) { theme in
                             let isSelected = settings.theme == theme
@@ -160,7 +170,8 @@ public struct SettingsPopoverView: View {
 
                 // ハードウェア・フェーダースライダー群
                 VStack(alignment: .leading, spacing: 12) {
-                    StudioSectionLabel("OPTICS & TIMING (DOUBLE-CLICK TO RESET)")
+                    NativeSectionHeader("表示と時間", systemImage: "textformat.size")
+                        .help("スライダーをダブルクリックで初期値に戻せます")
 
                     StudioFaderSlider(
                         title: "フォントサイズ",
@@ -217,7 +228,7 @@ public struct SettingsPopoverView: View {
 
                 // HUD配置プリセット
                 VStack(alignment: .leading, spacing: 7) {
-                    StudioSectionLabel("HUD PLACEMENT PRESET")
+                    NativeSectionHeader("カンペHUD配置", systemImage: "macwindow.on.rectangle")
                     StudioSegmentedControl(
                         selection: $settings.hudPlacementPreset,
                         items: [
@@ -232,7 +243,7 @@ public struct SettingsPopoverView: View {
 
                 // LEDロッカースイッチ群
                 VStack(alignment: .leading, spacing: 6) {
-                    StudioSectionLabel("BEHAVIOR")
+                    NativeSectionHeader("動作設定", systemImage: "switch.2")
                     Toggle("要点キューモード（カメラ直下ミニマルHUD）", isOn: $settings.isInterviewCueMode)
                     Toggle("オンデバイス音声認識を強制（外部送信遮断）", isOn: $settings.strictOnDeviceMode)
                     Toggle("全ウィンドウを画面共有・録画から非表示", isOn: $settings.hideAllWindowsFromCapture)
@@ -251,7 +262,7 @@ public struct SettingsPopoverView: View {
 
                 // 録音プライバシー設定
                 VStack(alignment: .leading, spacing: 8) {
-                    StudioSectionLabel("RECORDING PRIVACY")
+                    NativeSectionHeader("録音データの保持", systemImage: "lock.shield")
                     StudioSegmentedControl(
                         selection: $settings.recordingRetentionPolicy,
                         items: [
@@ -273,7 +284,7 @@ public struct SettingsPopoverView: View {
                 // マイク入力診断
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        StudioSectionLabel("AUDIO INPUT")
+                        NativeSectionHeader("マイク入力", systemImage: "mic")
                         Spacer()
                         Button {
                             audioDevices.refreshDevices()
@@ -305,6 +316,29 @@ public struct SettingsPopoverView: View {
                         Button("音声認識") { audioDevices.openPrivacySpeechSettings() }
                     }
                     .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+                }
+
+                if let updateManager {
+                    StudioDivider(.horizontal, style: .etched)
+                    SettingsUpdateSectionView(
+                        settings: settings,
+                        updateManager: updateManager
+                    )
+                }
+
+                if let onReplayTutorial {
+                    StudioDivider(.horizontal, style: .etched)
+                    VStack(alignment: .leading, spacing: 8) {
+                        NativeSectionHeader("サポート", systemImage: "questionmark.circle")
+                        Button {
+                            dismiss()
+                            onReplayTutorial()
+                        } label: {
+                            Label("チュートリアルをもう一度見る", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+                    }
                 }
             }
             .padding(16)
@@ -351,9 +385,18 @@ private struct CohereLocalDiagnosticsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(statusInfo.color)
-                    .frame(width: 7, height: 7)
+                VisualStatusBeacon(
+                    state: {
+                        switch serverManager.status {
+                        case .runningManaged, .runningExternal: return .live
+                        case .starting: return .starting
+                        case .unavailable: return .warning
+                        case .stopped: return .idle
+                        }
+                    }(),
+                    accent: StudioPalette.signalEmerald,
+                    size: 6.5
+                )
                 Text(statusInfo.label)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(StudioPalette.inkPrimary)

@@ -73,28 +73,23 @@ public struct TeleprompterView: View {
                 prompterScrollView
             }
 
-            // Top-right mirror indicator
+            // Top-right mirror indicator (icon-only visual badge)
             if settings.mirrorMode && (!viewModel.isZenMode || isHoveringCanvas) {
                 VStack {
                     HStack {
                         Spacer()
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("MIRROR")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .tracking(1.1)
-                        }
-                        .foregroundStyle(settings.theme.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(StudioPalette.elevatedSurface.opacity(0.92)))
-                        .overlay(Capsule().strokeBorder(settings.theme.accentColor.opacity(0.35), lineWidth: 0.75))
+                        Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(settings.theme.accentColor)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(StudioPalette.elevatedSurface.opacity(0.92)))
+                            .overlay(Circle().strokeBorder(settings.theme.accentColor.opacity(0.40), lineWidth: 0.9))
+                            .help("ミラー反転表示中")
+                            .accessibilityLabel("ミラー反転表示中")
                     }
                     Spacer()
                 }
                 .padding(16)
-                .allowsHitTesting(false)
             }
 
             // Zen floating hardware control deck
@@ -113,6 +108,44 @@ public struct TeleprompterView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { isHoveringCanvas = $0 }
+        .overlay(alignment: .top) {
+            if viewModel.isFindBarPresented {
+                EditorFindReplaceBar(
+                    query: $viewModel.findQuery,
+                    replaceText: $viewModel.replaceQuery,
+                    isReplaceExpanded: .constant(false),
+                    isCaseSensitive: $viewModel.findCaseSensitive,
+                    isRegularExpression: $viewModel.findUseRegex,
+                    matchCount: viewModel.activeFindMatchCount,
+                    activeIndex: viewModel.activeFindMatchIndex,
+                    activeSectionTitle: nil,
+                    errorMessage: viewModel.findErrorMessage,
+                    allowReplace: false,
+                    accentColor: settings.theme.accentColor,
+                    focusTrigger: viewModel.findFocusTrigger,
+                    onFindNext: { viewModel.findNext() },
+                    onFindPrevious: { viewModel.findPrevious() },
+                    onReplaceCurrent: {},
+                    onReplaceAll: {},
+                    onClose: { viewModel.closeFindBar() }
+                )
+                .frame(maxWidth: 520)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(StudioPalette.specularBorder, lineWidth: 1)
+                )
+                .padding(.top, 12)
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: viewModel.isFindBarPresented)
+        .onExitCommand {
+            if viewModel.isFindBarPresented {
+                viewModel.closeFindBar()
+            }
+        }
     }
 
     // MARK: - Optical Broadcast Stage
@@ -181,6 +214,12 @@ public struct TeleprompterView: View {
                     .onChange(of: Int(safeHeight.rounded())) { _, _ in
                         guard settings.autoScrollEnabled else { return }
                         scheduleCenterScroll(using: proxy, animated: false)
+                    }
+                    .onChange(of: viewModel.teleprompterActiveTokenID) { _, newTokenID in
+                        guard let id = newTokenID else { return }
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            proxy.scrollTo(Self.tokenScrollID(id), anchor: .center)
+                        }
                     }
                 }
                 .scaleEffect(x: settings.mirrorMode ? -1 : 1, y: 1)
@@ -261,11 +300,10 @@ public struct TeleprompterView: View {
             StudioDivider(.horizontal, style: .hairline)
                 .padding(.bottom, 4)
 
-            HStack(spacing: 8) {
-                Text(String(format: "%02d //", index))
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .tracking(1.4)
-                    .foregroundStyle(settings.theme.accentColor.opacity(0.85))
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(settings.theme.accentColor.opacity(0.85))
+                    .frame(width: 3, height: max(14, settings.fontSize * 0.56))
 
                 Text(title)
                     .font(.system(size: max(14, settings.fontSize * 0.62), weight: .semibold))
@@ -369,14 +407,14 @@ public struct TeleprompterView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
 
-            Text("EQ")
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                .tracking(1.2)
+            Image(systemName: "function")
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(isCurrent ? settings.theme.accentColor : StudioPalette.inkTertiary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(StudioPalette.canvasSurface.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                .frame(width: 22, height: 22)
+                .background(StudioPalette.canvasSurface.opacity(0.85), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .padding(8)
+                .help("数式ブロック")
+                .accessibilityLabel("数式ブロック")
         }
         .frame(maxWidth: .infinity)
         .background(
@@ -395,10 +433,21 @@ public struct TeleprompterView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    isCurrent ? settings.theme.accentColor.opacity(0.45) : StudioPalette.hairline,
-                    lineWidth: 0.75
+                    viewModel.teleprompterActiveTokenID == token.id
+                        ? settings.theme.accentColor
+                        : (isCurrent ? settings.theme.accentColor.opacity(0.45) : StudioPalette.hairline),
+                    lineWidth: viewModel.teleprompterActiveTokenID == token.id ? 1.5 : 0.75
                 )
         )
+        .background {
+            if viewModel.teleprompterActiveTokenID == token.id {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(settings.theme.accentColor.opacity(0.24))
+            } else if viewModel.teleprompterMatchedTokenIDs.contains(token.id) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(StudioPalette.signalAmber.opacity(0.18))
+            }
+        }
         .opacity(isPast ? 0.35 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -436,6 +485,22 @@ public struct TeleprompterView: View {
                     .foregroundStyle(fgColor)
                     .padding(.horizontal, 1.5)
                     .padding(.vertical, 2)
+            }
+        }
+        // 改行ズレゼロ厳守の検索ハイライト（幅・フォントウェイト・パディング不変）
+        .background {
+            if viewModel.teleprompterActiveTokenID == token.id {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(settings.theme.accentColor.opacity(0.38))
+            } else if viewModel.teleprompterMatchedTokenIDs.contains(token.id) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(StudioPalette.signalAmber.opacity(0.22))
+            }
+        }
+        .overlay {
+            if viewModel.teleprompterActiveTokenID == token.id {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(settings.theme.accentColor.opacity(0.85), lineWidth: 1)
             }
         }
         // レイアウト幅を一切変えないパキッとした3ptソリッドアンダーライン（ぼかし影ゼロ）

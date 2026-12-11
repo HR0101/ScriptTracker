@@ -420,6 +420,11 @@ public enum PronunciationDictionary {
 @MainActor
 public final class PronunciationDictionaryStore: ObservableObject {
     @Published public private(set) var entries: [PronunciationEntry] = []
+    @Published public private(set) var sessionEntries: [PronunciationEntry] = []
+
+    public var effectiveEntries: [PronunciationEntry] {
+        SessionGlossaryMerger.merge(persistent: entries, session: sessionEntries)
+    }
 
     private let fileURL: URL
 
@@ -435,6 +440,14 @@ public final class PronunciationDictionaryStore: ObservableObject {
                 .appendingPathComponent("pronunciation_dict.json")
         }
         load()
+    }
+
+    public func setSessionEntries(_ newEntries: [PronunciationEntry]) {
+        sessionEntries = newEntries
+    }
+
+    public func clearSessionEntries() {
+        sessionEntries = []
     }
 
     public func add(surface: String, reading: String) {

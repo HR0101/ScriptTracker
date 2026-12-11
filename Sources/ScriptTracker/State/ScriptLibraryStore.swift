@@ -64,6 +64,10 @@ public final class ScriptLibraryStore: ObservableObject {
         }
     }
     @Published public var saveStatus: SaveStatus = .saved(Date())
+    @Published public private(set) var isReadOnlyRecoveryMode: Bool = false
+    @Published public private(set) var lastCorruptedBackupURL: URL?
+
+    private static let recoveryModeErrorMessage = "読み込み失敗（元データを退避しました）"
 
     private let fileManager: FileManager
     private let userDefaults: UserDefaults
@@ -146,18 +150,66 @@ public final class ScriptLibraryStore: ObservableObject {
             do {
                 let data = try Data(contentsOf: storageURL)
                 let decoded = try decoder.decode([SavedScriptItem].self, from: data)
+                self.isReadOnlyRecoveryMode = false
+                self.lastCorruptedBackupURL = nil
                 self.items = decoded.isEmpty ? makeSampleItems() : decoded
                 self.saveStatus = .saved(Date())
             } catch {
+                self.lastCorruptedBackupURL = backupCorruptedLibraryFile(from: storageURL)
+                self.isReadOnlyRecoveryMode = true
                 self.items = makeSampleItems()
-                self.saveStatus = .error("保存データの読み込みに失敗しました")
+                self.saveStatus = .error(Self.recoveryModeErrorMessage)
             }
         } else {
+            self.isReadOnlyRecoveryMode = false
+            self.lastCorruptedBackupURL = nil
             self.items = makeSampleItems()
             persistLibrary(writeLinkedExternalFile: false)
         }
 
         restoreSelectedScriptID()
+    }
+
+    private func backupCorruptedLibraryFile(from sourceURL: URL) -> URL? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let timestamp = formatter.string(from: Date())
+
+        let directoryURL = sourceURL.deletingLastPathComponent()
+        var destinationURL = directoryURL.appendingPathComponent("scripts.corrupted-\(timestamp).json")
+        if fileManager.fileExists(atPath: destinationURL.path) {
+            let suffix = UUID().uuidString.prefix(8)
+            destinationURL = directoryURL.appendingPathComponent("scripts.corrupted-\(timestamp)-\(suffix).json")
+        }
+
+        do {
+            try fileManager.copyItem(at: sourceURL, to: destinationURL)
+            return destinationURL
+        } catch {
+            return nil
+        }
+    }
+
+    public func exitRecoveryModeAndResetLibrary() {
+        guard isReadOnlyRecoveryMode else { return }
+        isReadOnlyRecoveryMode = false
+        if items.isEmpty {
+            items = makeSampleItems()
+            selectedScriptID = sortedItems.first?.id
+        }
+        persistLibrary(writeLinkedExternalFile: false)
+    }
+
+    public func flushPendingSave() {
+        guard !isReadOnlyRecoveryMode else {
+            saveStatus = .error(Self.recoveryModeErrorMessage)
+            return
+        }
+        if case .unsaved = saveStatus {
+            persistLibrary(writeLinkedExternalFile: false)
+        }
     }
 
     private func makeSampleItems() -> [SavedScriptItem] {
@@ -331,6 +383,11 @@ public final class ScriptLibraryStore: ObservableObject {
     }
 
     private func persistLibrary(writeLinkedExternalFile: Bool) {
+        guard !isReadOnlyRecoveryMode else {
+            saveStatus = .error(Self.recoveryModeErrorMessage)
+            return
+        }
+
         saveStatus = .saving
 
         do {

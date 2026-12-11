@@ -8,6 +8,7 @@ let repoRoot = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
 let productionSources = [
     "Sources/ScriptTracker/Models/ScriptModels.swift",
     "Sources/ScriptTracker/Engine/PronunciationDictionary.swift",
+    "Sources/ScriptTracker/Engine/PronunciationAndNormalizerEnhancements.swift",
     "Sources/ScriptTracker/Engine/TextNormalizer.swift",
     "Sources/ScriptTracker/Engine/ScriptCueParser.swift",
     "Sources/ScriptTracker/Engine/TeXMathParser.swift",

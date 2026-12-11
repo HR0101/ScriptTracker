@@ -19,6 +19,16 @@
 
 > **Non-Goals（意図的に実装しないこと）**: ScriptTracker は発表者自身が準備した構成メモを補助するテレプロンプターです。LLM によるリアルタイム回答生成は行わず、外部クラウドへの音声送信もデフォルトで完全に遮断します（[SECURITY.md](SECURITY.md) / [Demo Recording Guide](docs/DEMO_RECORDING_GUIDE.md)）。
 
+## Structured Markdown & Oral Defense Mode
+
+`ScriptTracker` supports structured Markdown scripts, Q&A decks, and local reference pointers to act as a **100% on-device Oral Defense Companion** for academic presentations, thesis defenses, technical interviews, and lightning talks.
+
+- **Structured Script Parsing**: Reads YAML `目安時間`, timed section headings (`### 導入（0:00-0:30）`), `## 時間調整用のメモ`, and `## 記号の一覧` to power real-time pacing hints and math/term pronunciation matching.
+- **Deterministic Q&A & PDF Sync**: Indexes user-authored Q&A cards (`**S1** ★〔キーワード: ...〕`, `口頭で（約15秒）`, `見る所：5ページ 図2.1`, `関連：A2`) with `+1p/-1p` PDF page offset adjustment—zero cloud LLM generation or hallucination.
+- **Safe & Private Live Operation**: Enforces Read-Only Ingestion, Read-Freeze snapshot locking during live sessions, external display/mirroring warnings, automatic backup/unlinked PDF exclusion, and screen-share-invisible HUD rendering.
+
+For full formatting syntax and operational guidelines, see [docs/STRUCTURED_MARKDOWN_GUIDE.md](docs/STRUCTURED_MARKDOWN_GUIDE.md).
+
 ---
 
 ## 主な特徴

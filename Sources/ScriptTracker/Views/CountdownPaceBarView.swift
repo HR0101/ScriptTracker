@@ -76,11 +76,11 @@ public struct CountdownPillView: View {
 
                         Spacer(minLength: 4)
 
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(metrics.alertLevel == .overtime ? "OVER" : "REMAIN")
-                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                .tracking(1.0)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Image(systemName: metrics.alertLevel == .overtime ? "exclamationmark.circle.fill" : "hourglass")
+                                .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(metrics.alertLevel == .overtime ? StudioPalette.onAirRed : StudioPalette.inkTertiary)
+                                .help(metrics.alertLevel == .overtime ? "目標時間を超過" : "残り時間")
                             Text("\(Int(targetMinutes))m")
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(StudioPalette.inkSecondary)
@@ -120,7 +120,7 @@ public struct CountdownPillView: View {
     private var timerSettingsPopover: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                StudioSectionLabel("MASTER TIMECODE")
+                NativeSectionHeader("目標時間", systemImage: "timer", accent: accentColor)
                 Spacer()
                 Text("目標 \(Int(targetMinutes))分")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -251,62 +251,68 @@ public struct PaceCoachStripView: View {
         return (scriptProgress * metrics.targetDuration) - metrics.elapsedTime
     }
 
-    private var paceText: String {
-        guard metrics.elapsedTime > 2 else { return "STANDBY" }
+    private var isPaceActive: Bool {
+        metrics.elapsedTime > 2
+    }
+
+    private var deltaBadgeText: String? {
+        guard isPaceActive else { return nil }
         let delta = paceDeltaSeconds
         if delta > 10 {
-            return "+\(Int(delta.rounded()))s 余裕"
+            return "+\(Int(delta.rounded()))s"
         } else if delta < -10 {
-            return "-\(Int(abs(delta).rounded()))s 遅れ"
-        } else {
-            return "ON PACE"
+            return "-\(Int(abs(delta).rounded()))s"
         }
+        return nil
     }
 
     private var paceColor: Color {
-        guard metrics.elapsedTime > 2 else { return StudioPalette.inkTertiary }
+        guard isPaceActive else { return StudioPalette.inkTertiary }
         if paceDeltaSeconds > 10 { return StudioPalette.signalEmerald }
         if paceDeltaSeconds < -10 { return metrics.alertLevel == .overtime ? StudioPalette.onAirRed : StudioPalette.signalAmber }
         return accentColor
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(paceColor)
-                    .frame(width: 6, height: 6)
-                Text(paceText)
+        HStack(spacing: 8) {
+            VisualPaceBalanceMeter(
+                isActive: isPaceActive,
+                deltaSeconds: paceDeltaSeconds,
+                isOvertime: metrics.alertLevel == .overtime,
+                accent: accentColor
+            )
+
+            if let deltaBadgeText {
+                Text(deltaBadgeText)
                     .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(paceColor)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(paceColor.opacity(0.12))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(paceColor.opacity(0.28), lineWidth: 0.75)
-            )
 
-            VStack(spacing: 3) {
-                miniBar(label: "TIME", ratio: timeProgress, color: metrics.alertLevel == .overtime ? StudioPalette.onAirRed : StudioPalette.inkSecondary.opacity(0.6))
-                miniBar(label: "TEXT", ratio: scriptProgress, color: accentColor)
+            VStack(spacing: 4) {
+                miniBar(
+                    systemImage: "clock",
+                    help: "経過時間",
+                    ratio: timeProgress,
+                    color: metrics.alertLevel == .overtime ? StudioPalette.onAirRed : StudioPalette.inkSecondary.opacity(0.65)
+                )
+                miniBar(
+                    systemImage: "doc.text",
+                    help: "原稿進捗",
+                    ratio: scriptProgress,
+                    color: accentColor
+                )
             }
-            .frame(width: 136)
+            .frame(width: 118)
         }
     }
 
-    private func miniBar(label: String, ratio: Double, color: Color) -> some View {
+    private func miniBar(systemImage: String, help: String, ratio: Double, color: Color) -> some View {
         HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                .tracking(0.6)
+            Image(systemName: systemImage)
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(StudioPalette.inkTertiary)
-                .frame(width: 28, alignment: .leading)
+                .frame(width: 12, alignment: .center)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.07))
@@ -315,5 +321,9 @@ public struct PaceCoachStripView: View {
             }
             .frame(height: 3.5)
         }
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(help)
+        .accessibilityValue("\(Int((ratio * 100).rounded()))%")
     }
 }

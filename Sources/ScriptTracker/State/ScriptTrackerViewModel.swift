@@ -15,9 +15,12 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public let displayMonitor: DisplayMirroringMonitor
     public let director: PresentationDirectorService
     public let qaStore: QACardStore
+    public let knowledgeStore: SessionKnowledgeStore
     public let pronunciationStore: PronunciationDictionaryStore
     public let interviewEngine: InterviewCueEngine
     public let windowPrivacyGuard: WindowPrivacyGuard
+    public let tutorialController: OnboardingTutorialController
+    public let updateManager: AppUpdateManager
 
     public var activeEngineTag: String {
         if settings.strictOnDeviceMode { return "APPLE ON-DEVICE ONLY" }
@@ -32,7 +35,17 @@ public final class ScriptTrackerViewModel: ObservableObject {
     @Published public var currentTokenIndex: Int = 0
     @Published public var currentSentenceIndex: Int = 0
     @Published public var matchConfidence: Double = 0
-    @Published public var isEditing: Bool = false
+    @Published public var isEditing: Bool = false {
+        didSet {
+            if isFindBarPresented {
+                if !isEditing {
+                    isReplaceBarExpanded = false
+                }
+                refreshFindMatches()
+            }
+        }
+    }
+    @Published public var isShowingInspector: Bool = true
     @Published public var isZenMode: Bool = false
     @Published public var isFloatingOverlayVisible: Bool = false
     @Published public var isShowingVoiceTranscriber: Bool = false
@@ -47,6 +60,40 @@ public final class ScriptTrackerViewModel: ObservableObject {
     @Published public var trackingState: TrackingState = .idle
     @Published public var errorMessage: String?
     @Published public var toastEvent: ElasticToastEvent?
+
+    // MARK: - Find & Replace / Sidebar Focus State
+    @Published public var isFindBarPresented: Bool = false
+    @Published public var isReplaceBarExpanded: Bool = false
+    @Published public var findQuery: String = "" {
+        didSet {
+            if isFindBarPresented {
+                refreshFindMatches()
+            }
+        }
+    }
+    @Published public var replaceQuery: String = ""
+    @Published public var findCaseSensitive: Bool = false {
+        didSet {
+            if isFindBarPresented {
+                refreshFindMatches()
+            }
+        }
+    }
+    @Published public var findUseRegex: Bool = false {
+        didSet {
+            if isFindBarPresented {
+                refreshFindMatches()
+            }
+        }
+    }
+    @Published public var findMatches: [TextSearchMatch] = []
+    @Published public var activeFindMatchIndex: Int? = nil
+    @Published public var findErrorMessage: String? = nil
+    @Published public var findFocusTrigger: Int = 0
+    @Published public var sidebarSearchFocusTrigger: Int = 0
+    @Published public var teleprompterMatchedTokenIDs: Set<Int> = []
+    @Published public var teleprompterActiveTokenID: Int? = nil
+    private var orderedTeleprompterMatchTokenIDs: [Int] = []
 
     public var onOverlayVisibilityChanged: ((Bool) -> Void)?
     public var onSnapHUDToNotch: (() -> Void)?
@@ -101,9 +148,12 @@ public final class ScriptTrackerViewModel: ObservableObject {
         displayMonitor: DisplayMirroringMonitor? = nil,
         director: PresentationDirectorService? = nil,
         qaStore: QACardStore? = nil,
+        knowledgeStore: SessionKnowledgeStore? = nil,
         pronunciationStore: PronunciationDictionaryStore? = nil,
         interviewEngine: InterviewCueEngine? = nil,
-        windowPrivacyGuard: WindowPrivacyGuard? = nil
+        windowPrivacyGuard: WindowPrivacyGuard? = nil,
+        tutorialController: OnboardingTutorialController? = nil,
+        updateManager: AppUpdateManager? = nil
     ) {
         let resolvedSettings = settings ?? AppSettings()
         self.settings = resolvedSettings
@@ -115,9 +165,16 @@ public final class ScriptTrackerViewModel: ObservableObject {
         self.displayMonitor = displayMonitor ?? DisplayMirroringMonitor()
         self.director = director ?? PresentationDirectorService()
         self.qaStore = qaStore ?? QACardStore()
+        self.knowledgeStore = knowledgeStore ?? SessionKnowledgeStore()
         self.pronunciationStore = pronunciationStore ?? PronunciationDictionaryStore()
         self.interviewEngine = interviewEngine ?? InterviewCueEngine()
         self.windowPrivacyGuard = windowPrivacyGuard ?? WindowPrivacyGuard(enabled: resolvedSettings.hideAllWindowsFromCapture)
+        self.tutorialController = tutorialController ?? OnboardingTutorialController()
+        self.updateManager = updateManager ?? AppUpdateManager()
+
+        self.tutorialController.onCompleteOrSkip = { [weak resolvedSettings] in
+            resolvedSettings?.hasCompletedOnboardingTutorial = true
+        }
 
         if let initial = self.library.selectedScript ?? self.library.sortedItems.first {
             loadLibraryItemIntoEditor(initial)
@@ -177,7 +234,52 @@ public final class ScriptTrackerViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        tutorialController.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        updateManager.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         asrCoordinator.syncIdleTag(for: settings.speechEngine)
+    }
+
+    public func replayOnboardingTutorial() {
+        settings.showSidebar = true
+        if isZenMode {
+            isZenMode = false
+        }
+        tutorialController.startTour()
+    }
+
+    public func checkForUpdates(userInitiated: Bool) async {
+        await updateManager.checkForUpdates(
+            userInitiated: userInitiated,
+            skippedTag: userInitiated ? "" : settings.skippedUpdateTag
+        )
+        guard userInitiated else { return }
+        switch updateManager.state {
+        case .available:
+            updateManager.isShowingUpdateSheet = true
+        case .upToDate(let current):
+            showToast("ScriptTracker v\(current) は最新です", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+        case .failed(let message):
+            showToast(message, icon: "exclamationmark.triangle.fill", tint: StudioPalette.signalAmber)
+        default:
+            break
+        }
+    }
+
+    public func skipUpdateTag(_ tag: String) {
+        settings.skippedUpdateTag = tag
+        updateManager.dismissAvailableBanner()
     }
 
     private func bindSpeechService() {
@@ -295,6 +397,9 @@ public final class ScriptTrackerViewModel: ObservableObject {
         if settings.isInterviewCueMode {
             _ = interviewEngine.ingest(transcript: recognizedText, isFinal: isFinal, at: now)
             interviewRevision &+= 1
+        }
+        if !knowledgeStore.qaDeckCards.isEmpty {
+            knowledgeStore.updatePassiveSuggestions(transcript: recognizedText)
         }
         let result = aligner.update(recognizedText: recognizedText, isFinal: isFinal, at: now)
         applyMatchResult(result)
@@ -588,12 +693,28 @@ public final class ScriptTrackerViewModel: ObservableObject {
         resetProgress()
     }
 
+    public func flushPendingSave() {
+        library.flushPendingSave()
+    }
+
+    public func duplicateCurrentScript() {
+        library.flushPendingSave()
+        guard let currentID = library.selectedScriptID,
+              let duplicated = library.duplicate(id: currentID) else {
+            return
+        }
+        selectSavedScript(duplicated)
+        showToast("「\(duplicated.title)」を複製しました", icon: "doc.on.doc.fill")
+    }
+
     public func selectSavedScript(_ item: SavedScriptItem) {
+        library.flushPendingSave()
         stopListening()
         loadLibraryItemIntoEditor(item)
     }
 
     public func createNewBlankScript(openEditor: Bool = true) {
+        library.flushPendingSave()
         stopListening()
         let item = library.createNewScript(
             title: "新しい発表原稿",
@@ -606,6 +727,146 @@ public final class ScriptTrackerViewModel: ObservableObject {
             isEditing = true
         }
         showToast("新規原稿を作成しました", icon: "doc.badge.plus")
+    }
+
+    // MARK: - Find & Replace / Sidebar Focus / Zoom
+
+    public func openFindBar(withReplace: Bool) {
+        isFindBarPresented = true
+        isReplaceBarExpanded = isEditing ? withReplace : false
+        findFocusTrigger &+= 1
+        refreshFindMatches()
+    }
+
+    public func closeFindBar() {
+        isFindBarPresented = false
+        isReplaceBarExpanded = false
+        findErrorMessage = nil
+        orderedTeleprompterMatchTokenIDs = []
+        teleprompterMatchedTokenIDs = []
+        teleprompterActiveTokenID = nil
+    }
+
+    public func refreshFindMatches() {
+        guard !findQuery.isEmpty else {
+            findMatches = []
+            activeFindMatchIndex = nil
+            findErrorMessage = nil
+            orderedTeleprompterMatchTokenIDs = []
+            teleprompterMatchedTokenIDs = []
+            teleprompterActiveTokenID = nil
+            return
+        }
+
+        let options = TextSearchOptions(
+            isCaseSensitive: findCaseSensitive,
+            isRegularExpression: findUseRegex,
+            isWidthInsensitive: true
+        )
+
+        do {
+            let matches = try TextSearchEngine.findMatches(in: rawScript, query: findQuery, options: options)
+            findMatches = matches
+            findErrorMessage = nil
+
+            if isEditing {
+                orderedTeleprompterMatchTokenIDs = []
+                teleprompterMatchedTokenIDs = []
+                teleprompterActiveTokenID = nil
+                if matches.isEmpty {
+                    activeFindMatchIndex = nil
+                } else if let current = activeFindMatchIndex {
+                    activeFindMatchIndex = min(max(0, current), matches.count - 1)
+                } else {
+                    activeFindMatchIndex = 0
+                }
+            } else {
+                let tokenIDs = try TextSearchEngine.findTeleprompterMatchTokenIDs(
+                    in: parsedScript.tokens,
+                    query: findQuery,
+                    options: options
+                )
+                orderedTeleprompterMatchTokenIDs = tokenIDs
+                teleprompterMatchedTokenIDs = Set(tokenIDs)
+                if tokenIDs.isEmpty {
+                    activeFindMatchIndex = nil
+                    teleprompterActiveTokenID = nil
+                } else {
+                    let nextIndex = activeFindMatchIndex.map { min(max(0, $0), tokenIDs.count - 1) } ?? 0
+                    activeFindMatchIndex = nextIndex
+                    teleprompterActiveTokenID = tokenIDs[nextIndex]
+                }
+            }
+        } catch {
+            findMatches = []
+            activeFindMatchIndex = nil
+            orderedTeleprompterMatchTokenIDs = []
+            teleprompterMatchedTokenIDs = []
+            teleprompterActiveTokenID = nil
+            findErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func findNext() {
+        if isEditing {
+            activeFindMatchIndex = TextSearchEngine.nextMatchIndex(currentIndex: activeFindMatchIndex, totalCount: findMatches.count)
+        } else {
+            let nextIndex = TextSearchEngine.nextMatchIndex(currentIndex: activeFindMatchIndex, totalCount: orderedTeleprompterMatchTokenIDs.count)
+            activeFindMatchIndex = nextIndex
+            teleprompterActiveTokenID = nextIndex.map { orderedTeleprompterMatchTokenIDs[$0] }
+        }
+    }
+
+    public func findPrevious() {
+        if isEditing {
+            activeFindMatchIndex = TextSearchEngine.previousMatchIndex(currentIndex: activeFindMatchIndex, totalCount: findMatches.count)
+        } else {
+            let prevIndex = TextSearchEngine.previousMatchIndex(currentIndex: activeFindMatchIndex, totalCount: orderedTeleprompterMatchTokenIDs.count)
+            activeFindMatchIndex = prevIndex
+            teleprompterActiveTokenID = prevIndex.map { orderedTeleprompterMatchTokenIDs[$0] }
+        }
+    }
+
+    public var activeFindMatchSectionTitle: String? {
+        guard isEditing, let idx = activeFindMatchIndex, idx >= 0, idx < findMatches.count else {
+            return nil
+        }
+        return findMatches[idx].sectionTitle
+    }
+
+    public var activeFindMatchCount: Int {
+        isEditing ? findMatches.count : orderedTeleprompterMatchTokenIDs.count
+    }
+
+    public func focusSidebarSearch() {
+        if !settings.showSidebar {
+            settings.showSidebar = true
+        }
+        sidebarSearchFocusTrigger &+= 1
+    }
+
+    public func zoomIn() {
+        if isEditing {
+            settings.editorFontSize = min(settings.editorFontSize + 1.0, AppSettings.editorFontSizeRange.upperBound)
+        } else {
+            settings.fontSize = min(settings.fontSize + 1.0, AppSettings.fontSizeRange.upperBound)
+        }
+    }
+
+    public func zoomOut() {
+        if isEditing {
+            settings.editorFontSize = max(settings.editorFontSize - 1.0, AppSettings.editorFontSizeRange.lowerBound)
+        } else {
+            settings.fontSize = max(settings.fontSize - 1.0, AppSettings.fontSizeRange.lowerBound)
+        }
+    }
+
+    public func zoomReset() {
+        if isEditing {
+            settings.editorFontSize = AppSettings.Defaults.editorFontSize
+        } else {
+            settings.fontSize = AppSettings.Defaults.fontSize
+        }
     }
 
     public func createScriptFromTemplate(title: String, content: String, targetMinutes: Double = 5.0) {
@@ -715,27 +976,84 @@ public final class ScriptTrackerViewModel: ObservableObject {
 
     public func openScriptFile() {
         guard let loaded = ScriptDocumentIO.openScriptPanel() else { return }
-        stopListening()
-        let imported = library.importExternalFile(
-            title: loaded.title,
-            content: loaded.content,
-            filePath: loaded.filePath,
-            language: settings.language
-        )
-        loadLibraryItemIntoEditor(imported)
-        showToast("外部ファイルを読み込みました", icon: "folder.fill")
+        if !loaded.filePath.isEmpty {
+            let url = URL(fileURLWithPath: loaded.filePath)
+            let verdict = KnowledgeFileSecurityGuard.validateForReadOnlyImport(url: url, fileSize: loaded.content.utf8.count)
+            if case .rejected(let reason) = verdict {
+                errorMessage = reason
+                return
+            }
+        }
+        importStructuredOrPlainScript(title: loaded.title, content: loaded.content, filePath: loaded.filePath, sourceLabel: "外部ファイル")
     }
 
     public func importDroppedFile(title: String, content: String, filePath: String?) {
+        importStructuredOrPlainScript(title: title, content: content, filePath: filePath, sourceLabel: "ドロップ原稿")
+    }
+
+    private func importStructuredOrPlainScript(title: String, content: String, filePath: String?, sourceLabel: String) {
         stopListening()
+        let doc = StructuredMarkdownImporter.parseScript(content, fallbackTitle: title)
+        knowledgeStore.applyStructuredDocument(doc)
+        pronunciationStore.setSessionEntries(doc.glossaryEntries)
+
+        let resolvedTitle = doc.title.isEmpty ? title : doc.title
+        let resolvedContent = doc.wasStructuredExtraction ? doc.spokenMarkdown : content
+        // 構造化抽出時は元の外部ノートを保護するため linkedFilePath を紐付けない（Read-Only Ingestion）
+        let resolvedLinkedPath = doc.wasStructuredExtraction ? nil : filePath
+
         let imported = library.importExternalFile(
-            title: title,
-            content: content,
-            filePath: filePath,
+            title: resolvedTitle,
+            content: resolvedContent,
+            filePath: resolvedLinkedPath,
             language: settings.language
         )
         loadLibraryItemIntoEditor(imported)
-        showToast("原稿をインポートしました", icon: "tray.and.arrow.down.fill")
+        if let targetMinutes = doc.targetMinutes, targetMinutes >= 1, targetMinutes <= 60 {
+            setTargetMinutes(targetMinutes)
+        }
+        if doc.wasStructuredExtraction {
+            let dictSuffix = doc.glossaryEntries.isEmpty ? "" : "（記号辞書 \(doc.glossaryEntries.count)件）"
+            showToast("構造化原稿を抽出しました\(dictSuffix)", icon: "doc.text.magnifyingglass", tint: StudioPalette.signalEmerald)
+        } else {
+            showToast("\(sourceLabel)を読み込みました", icon: "folder.fill")
+        }
+    }
+
+    public func importQADeckPanel(isListenerMode: Bool = false) {
+        let panel = NSOpenPanel()
+        panel.title = isListenerMode ? "聴講質問Markdown (.md / .txt) を選択" : "想定質問Q&Aデッキ (.md / .txt) を選択"
+        var types: [UTType] = [.plainText]
+        if let md = UTType(filenameExtension: "md") { types.append(md) }
+        panel.allowedContentTypes = types
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            let urlVerdict = KnowledgeFileSecurityGuard.validateForReadOnlyImport(url: url, fileSize: values.fileSize)
+            if case .rejected(let reason) = urlVerdict {
+                errorMessage = reason
+                return
+            }
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+            let dataVerdict = KnowledgeFileSecurityGuard.validateTextData(data)
+            if case .rejected(let reason) = dataVerdict {
+                errorMessage = reason
+                return
+            }
+            guard let raw = String(data: data, encoding: .utf8) else {
+                errorMessage = "UTF-8テキストとして読み込めませんでした。"
+                return
+            }
+            let count = knowledgeStore.loadQADeck(from: raw, sourceName: url.lastPathComponent, isListenerMode: isListenerMode)
+            errorMessage = nil
+            let label = isListenerMode ? "聴講質問" : "Q&Aデッキ"
+            showToast("\(label)を \(count) 件読み込みました", icon: "bolt.bubble.fill", tint: StudioPalette.signalEmerald)
+        } catch {
+            errorMessage = "Q&Aファイルの読み込みに失敗しました: \(error.localizedDescription)"
+        }
     }
 
     public func loadSample(_ sample: SampleScript) {
@@ -770,6 +1088,9 @@ public final class ScriptTrackerViewModel: ObservableObject {
 
         scriptRevision &+= 1
         updateMetrics()
+        if isFindBarPresented {
+            refreshFindMatches()
+        }
     }
 
     public func toggleListening() {
@@ -778,6 +1099,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
         switch trackingState {
         case .listening, .requestingPermission:
             speechService.pause()
+            knowledgeStore.setReadFrozen(false)
             recognizedTail = ""
         case .idle, .paused, .error:
             errorMessage = nil
@@ -785,6 +1107,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
                 saveCurrentScript()
                 isEditing = false
             }
+            knowledgeStore.setReadFrozen(true)
             if settings.strictOnDeviceMode {
                 self.speechService.start(
                     language: self.settings.language,
@@ -842,6 +1165,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public func stopListening() {
         if isDemoRunning { stopDemo() }
         speechService.stop()
+        knowledgeStore.setReadFrozen(false)
         recognizedTail = ""
     }
 

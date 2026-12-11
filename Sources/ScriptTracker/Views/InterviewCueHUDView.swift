@@ -90,25 +90,29 @@ public struct InterviewCueHUDView: View {
             Spacer(minLength: 4)
 
             if settings.hudClickThroughEnabled {
-                Text("LOCK")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(StudioPalette.inkTertiary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
+                Image(systemName: "hand.raised.slash.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(StudioPalette.inkSecondary)
+                    .frame(width: 18, height: 18)
                     .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(StudioPalette.cardSurface)
                     )
+                    .help("クリック透過オン")
+                    .accessibilityLabel("クリック透過オン")
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Circle()
                     .fill(settings.strictOnDeviceMode ? StudioPalette.signalEmerald : StudioPalette.inkTertiary)
                     .frame(width: 5, height: 5)
-                Text("ON-DEVICE")
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                Image(systemName: "cpu")
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(settings.strictOnDeviceMode ? StudioPalette.inkSecondary : StudioPalette.inkTertiary)
             }
+            .help(settings.strictOnDeviceMode ? "オンデバイス音声認識（外部送信遮断）" : "通常音声認識")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(settings.strictOnDeviceMode ? "オンデバイス音声認識" : "通常音声認識")
 
             let shieldColor: Color = isMirroring
                 ? StudioPalette.signalAmber
