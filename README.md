@@ -192,11 +192,21 @@ open build/ScriptTracker.app
 
 ### インストールと自動アップデート
 
-Apple Silicon Mac では、配布用 ZIP を展開し、`ScriptTracker.app` を「アプリケーション」など書き込み可能なフォルダに移動してください。自動更新機能が入っていない版からは、この手順で一度入れ替えてください。[GitHub Releases](https://github.com/HR0101/ScriptTracker/releases/latest)
+Apple Silicon Mac では、配布用 DMG を開き、ScriptTracker を「アプリケーション」にドラッグしてください。自動更新機能の追加前の版をお使いの場合も、この手順で入れ替えられます。[GitHub Releases](https://github.com/HR0101/ScriptTracker/releases/latest)
 
 アプリは起動時に最新版を確認し、更新があればダウンロードして SHA-256 とコード署名を検証します。「再起動して適用」で更新できます。設定で「終了時に準備済みの更新を適用」をオンにすると、通常終了時に更新され、次に開いたときから最新版を使えます。手動で確認する場合は、メニューの「ScriptTracker」→「アップデートを確認…」を選んでください。
 
-公開版は ArkServer の `Sign ScriptTracker` ワークフローが Developer ID で署名し、Apple の公証チケットを添付します。ScriptTracker の Release ワークフローは、署名・公証チケット・対象コミットを検証してから ZIP を公開します。署名ジョブは約5分ごとに配布待ちの実行を確認し、GitHub Actions から手動でも開始できます。[ArkServer の署名ワークフロー](https://github.com/HR0101/ArkServer/actions/workflows/scripttracker-sign.yml)
+ArkServer の `Sign ScriptTracker` ワークフローは、アプリと配布用 DMG を Developer ID で署名し、Apple の公証チケットを添付します。ScriptTracker の Release ワークフローは、署名・公証チケット・対象コミットを検証してから、インストール用 DMG と自動更新用 ZIP を公開します。[ArkServer の署名ワークフロー](https://github.com/HR0101/ArkServer/actions/workflows/scripttracker-sign.yml)
+
+### インストーラーのプレビューを生成
+
+`build/ScriptTracker.app` を生成したあと、以下を実行すると Finder の背景と配置を確認できる `build/ScriptTracker.dmg` ができます。配布用 DMG の署名と公証は GitHub Actions で行います。
+
+```bash
+python3 -m venv .build/dmg-tools
+.build/dmg-tools/bin/pip install 'dmgbuild==1.6.7'
+PATH="$PWD/.build/dmg-tools/bin:$PATH" ./scripts/build_dmg.sh
+```
 
 ### テスト実行
 

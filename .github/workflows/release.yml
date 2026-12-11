@@ -79,17 +79,20 @@ jobs:
       - name: Run SwiftPM test suite
         run: swift test
 
-      - name: Download the signed and notarized archive from ArkServer
+      - name: Download the signed and notarized ZIP and DMG from ArkServer
         env:
           TAG: ${{ steps.meta.outputs.tag }}
-          SIGNED_URL: https://github.com/HR0101/ArkServer/releases/download/scripttracker-signing/ScriptTracker-${{ github.run_id }}-arm64.zip
+          SIGNED_BASE_URL: https://github.com/HR0101/ArkServer/releases/download/scripttracker-signing/ScriptTracker-${{ github.run_id }}-arm64
         run: |
           mkdir -p dist
           ARCHIVE="dist/ScriptTracker-${TAG}-arm64.zip"
+          DMG="dist/ScriptTracker-${TAG}-arm64.dmg"
           echo "Waiting for this run's signed archive from ArkServer."
           for attempt in {1..90}; do
-            if curl -fsSL --max-time 30 "$SIGNED_URL" -o "$ARCHIVE.part" 2>/dev/null; then
+            if curl -fsSL --max-time 30 "$SIGNED_BASE_URL.zip" -o "$ARCHIVE.part" 2>/dev/null; then
+              curl -fsSL --retry 4 --max-time 60 "$SIGNED_BASE_URL.dmg" -o "$DMG.part"
               mv "$ARCHIVE.part" "$ARCHIVE"
+              mv "$DMG.part" "$DMG"
               exit 0
             fi
             sleep 20
@@ -114,6 +117,22 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "-R=$REQUIREMENT" "$APP"
           xcrun stapler validate "$APP"
 
+          DMG="dist/ScriptTracker-${TAG}-arm64.dmg"
+          DMG_REQUIREMENT="${REQUIREMENT/com.rhara.ScriptTracker/com.rhara.ScriptTracker.installer}"
+          codesign --verify --verbose=2 "-R=$DMG_REQUIREMENT" "$DMG"
+          xcrun stapler validate "$DMG"
+          hdiutil verify "$DMG"
+          MOUNT="$STAGE/installer"
+          hdiutil attach "$DMG" -readonly -nobrowse -noautoopen -mountpoint "$MOUNT"
+          trap 'hdiutil detach "$MOUNT"' EXIT
+          [[ "$(readlink "$MOUNT/Applications")" == /Applications ]]
+          [[ -f "$MOUNT/.DS_Store" && -f "$MOUNT/.background.tiff" ]]
+          INSTALLED_APP="$MOUNT/ScriptTracker.app"
+          codesign --verify --deep --strict --verbose=2 "-R=$REQUIREMENT" "$INSTALLED_APP"
+          ZIP_HASH="$(codesign -dv --verbose=4 "$APP" 2>&1 | awk -F= '$1 == "CDHash" {print $2}')"
+          DMG_HASH="$(codesign -dv --verbose=4 "$INSTALLED_APP" 2>&1 | awk -F= '$1 == "CDHash" {print $2}')"
+          [[ -n "$ZIP_HASH" && "$ZIP_HASH" == "$DMG_HASH" ]]
+
       - name: Generate checksums and update manifest
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -123,7 +142,7 @@ jobs:
           ASSET_NAME="ScriptTracker-${TAG}-arm64.zip"
           ARCHIVE="dist/${ASSET_NAME}"
           SHA256="$(shasum -a 256 "${ARCHIVE}" | awk '{print $1}')"
-          echo "${SHA256}  ${ASSET_NAME}" > dist/SHA256SUMS.txt
+          (cd dist && shasum -a 256 "$ASSET_NAME" "ScriptTracker-${TAG}-arm64.dmg") > dist/SHA256SUMS.txt
 
           cat <<EOF > dist/update-manifest.json
           {
@@ -147,6 +166,7 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
           files: |
+            dist/ScriptTracker-${{ steps.meta.outputs.tag }}-arm64.dmg
             dist/ScriptTracker-${{ steps.meta.outputs.tag }}-arm64.zip
             dist/SHA256SUMS.txt
             dist/update-manifest.json
@@ -160,6 +180,6 @@ jobs:
             アプリは起動時に最新版を確認し、更新をダウンロードします。「再起動して適用」で更新できます。設定で「終了時に準備済みの更新を適用」をオンにすると、通常終了時に更新が適用されます．
 
             ### 手動インストール手順
-            1. `ScriptTracker-${{ steps.meta.outputs.tag }}-arm64.zip` を展開し、`ScriptTracker.app` を `/Applications` へ移動します．
-            2. Developer ID で署名し、Apple の公証チケットを添付しています。
-            3. 配布 ZIP の SHA-256 は `SHA256SUMS.txt` と照合できます。ビルドの来歴は `gh attestation verify <ZIP> --repo HR0101/ArkServer` で確認できます。
+            1. `ScriptTracker-${{ steps.meta.outputs.tag }}-arm64.dmg` を開き、ScriptTracker を「アプリケーション」にドラッグします。
+            2. 「アプリケーション」から ScriptTracker を起動します。DMG とアプリは Developer ID で署名し、Apple の公証チケットを添付しています。
+            3. 配布ファイルの SHA-256 は `SHA256SUMS.txt` と照合できます。ビルドの来歴は `gh attestation verify <ファイル> --repo HR0101/ArkServer` で確認できます。
