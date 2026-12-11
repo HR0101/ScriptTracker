@@ -13,6 +13,7 @@ icon_locations = {
     "Applications": (524, 238),
     # Keep support files below the initial view when Finder shows hidden items.
     ".background.tiff": (196, 720),
+    ".fseventsd": (360, 720),
     ".VolumeIcon.icns": (524, 720),
 }
 icon_size = 112

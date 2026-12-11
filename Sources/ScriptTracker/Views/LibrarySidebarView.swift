@@ -328,7 +328,7 @@ public struct LibrarySidebarView: View {
 
                 keycapTile(
                     title: "Q&A",
-                    systemImage: "bolt.bubble",
+                    systemImage: "questionmark.bubble",
                     isActive: viewModel.isShowingQADrawer,
                     tint: settings.theme.accentColor,
                     help: "想定Q&A・パニック要約ドロワー (⌘⌥Q)"
@@ -363,6 +363,7 @@ public struct LibrarySidebarView: View {
             VStack(spacing: 3.5) {
                 Image(systemName: systemImage)
                     .font(.system(size: 12, weight: .semibold))
+                    .frame(height: 14)
                 Text(title)
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .lineLimit(1)
