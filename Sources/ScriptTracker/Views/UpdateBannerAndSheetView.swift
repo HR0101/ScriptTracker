@@ -96,7 +96,7 @@ public struct UpdateAvailableBannerView: View {
                     }
                 }
 
-            case .readyToInstall(_, let stagingAppURL):
+            case .readyToInstall(let info, _):
                 bannerContainer(beaconState: .live, beaconColor: StudioPalette.signalEmerald) {
                     HStack(spacing: 10) {
                         Text("更新の準備ができました")
@@ -108,12 +108,17 @@ public struct UpdateAvailableBannerView: View {
 
                         HStack(spacing: 6) {
                             Button("再起動して適用") {
-                                updateManager.installAndRelaunch(stagingAppURL: stagingAppURL)
+                                updateManager.installAndRelaunch()
                             }
                             .buttonStyle(StudioButtonStyle(.primary, accent: StudioPalette.signalEmerald, compact: true))
 
                             Button("詳細") {
                                 updateManager.isShowingUpdateSheet = true
+                            }
+                            .buttonStyle(StudioButtonStyle(.ghost, accent: accentColor, compact: true))
+
+                            Button("後で") {
+                                onDismissForVersion(info.tagName)
                             }
                             .buttonStyle(StudioButtonStyle(.ghost, accent: accentColor, compact: true))
                         }
@@ -432,9 +437,9 @@ public struct UpdateDetailSheetView: View {
             }
             .buttonStyle(StudioButtonStyle(.primary, accent: accentColor, compact: true))
 
-        case .readyToInstall(_, let stagingAppURL):
+        case .readyToInstall:
             Button("再起動してアップデート") {
-                updateManager.installAndRelaunch(stagingAppURL: stagingAppURL)
+                updateManager.installAndRelaunch()
             }
             .buttonStyle(StudioButtonStyle(.primary, accent: StudioPalette.signalEmerald, compact: true))
 
@@ -607,7 +612,10 @@ public struct SettingsUpdateSectionView: View {
                 }
             }
 
-            Toggle("起動時にGitHubの最新版を自動確認", isOn: $settings.autoCheckForUpdates)
+            Toggle("起動時に更新を確認してダウンロード", isOn: $settings.autoCheckForUpdates)
+                .toggleStyle(StudioToggleStyle(accent: accent))
+
+            Toggle("終了時に準備済みの更新を適用", isOn: $settings.installUpdatesOnQuit)
                 .toggleStyle(StudioToggleStyle(accent: accent))
 
             HStack(spacing: 8) {
@@ -654,9 +662,9 @@ public struct SettingsUpdateSectionView: View {
             }
             .buttonStyle(StudioButtonStyle(.primary, accent: accent, compact: true))
 
-        case .readyToInstall(_, let stagingAppURL):
+        case .readyToInstall:
             Button("再起動して適用") {
-                updateManager.installAndRelaunch(stagingAppURL: stagingAppURL)
+                updateManager.installAndRelaunch()
             }
             .buttonStyle(StudioButtonStyle(.primary, accent: StudioPalette.signalEmerald, compact: true))
 

@@ -16,6 +16,22 @@ public struct MainContentView: View {
     }
 
     public var body: some View {
+        updateLayer
+            .overlay { dropTargetOverlay }
+            .overlayPreferenceValue(TutorialAnchorBoundsKey.self) { anchors in
+                if viewModel.tutorialController.isPresented {
+                    OnboardingSpotlightOverlay(
+                        controller: viewModel.tutorialController,
+                        anchors: anchors,
+                        accentColor: settings.theme.accentColor
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .onAppear(perform: scheduleInitialTutorial)
+    }
+
+    private var workspace: some View {
         ZStack {
             // Deep studio chassis base + ultra-subtle hardware dot matrix
             StudioPalette.chassisBase
@@ -36,207 +52,215 @@ public struct MainContentView: View {
                     .frame(width: 268)
                 }
 
-                // MARK: - Elevated Inset Main Canvas (Arc / Linear Style)
-                ZStack(alignment: .bottom) {
-                    VStack(spacing: 0) {
-                        if !viewModel.isZenMode {
-                            minimalTopHeader
-                            StudioDivider(.horizontal, style: .hairline)
-                            UpdateAvailableBannerView(
-                                updateManager: viewModel.updateManager,
-                                accentColor: settings.theme.accentColor,
-                                onDismissForVersion: { tag in
-                                    viewModel.skipUpdateTag(tag)
-                                }
-                            )
-                        }
-
-                        if let errorMessage = viewModel.errorMessage, !errorMessage.isEmpty {
-                            errorBanner(message: errorMessage)
-                        }
-
-                        if !viewModel.isZenMode && !viewModel.isEditing {
-                            VStack(spacing: 4) {
-                                StructuredImportSummaryStrip(
-                                    knowledgeStore: viewModel.knowledgeStore,
-                                    accent: settings.theme.accentColor,
-                                    onOpenQADrawer: { viewModel.isShowingQADrawer = true }
-                                )
-                                PaceAdjustmentBannerView(
-                                    knowledgeStore: viewModel.knowledgeStore,
-                                    metrics: viewModel.metrics,
-                                    currentSectionTitle: viewModel.currentSentence?.sectionTitle,
-                                    accent: settings.theme.accentColor
-                                )
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.top, 4)
-                        }
-
-                        if viewModel.isEditing {
-                            ScriptEditorView(viewModel: viewModel, settings: settings)
-                        } else {
-                            TeleprompterView(viewModel: viewModel, settings: settings)
-                        }
-                    }
-
-                    // Floating live transcript pill (whisper-quiet, zero buttons)
-                    if !viewModel.isZenMode && !viewModel.isEditing && settings.showRecognizedTranscript {
-                        whisperTranscriptIsland
-                            .padding(.bottom, 14)
-                            .padding(.horizontal, 24)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(StudioPalette.canvasSurface)
-                .clipShape(RoundedRectangle(cornerRadius: viewModel.isZenMode ? 0 : 12, style: .continuous))
-                .overlay {
-                    if !viewModel.isZenMode {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(StudioPalette.specularBorder, lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .padding(viewModel.isZenMode ? 0 : 8)
-                .overlay(alignment: .top) {
-                    JellyToastPill(event: viewModel.toastEvent)
-                        .padding(.top, viewModel.isZenMode ? 18 : 54)
-                }
+                mainCanvas
             }
         }
         .frame(minWidth: 960, minHeight: 600)
         .enforceWindowPrivacy(guard: viewModel.windowPrivacyGuard)
-        .overlay {
-            ElasticSheetOverlay(isPresented: $isShowingHistory, maxWidth: 720, maxHeight: 620) {
-                RehearsalHistorySheet(
-                    store: viewModel.rehearsalHistory,
-                    accentColor: settings.theme.accentColor,
-                    onClose: { isShowingHistory = false }
-                )
-            }
-        }
-        .overlay {
-            ElasticSheetOverlay(isPresented: $isShowingShortcuts, maxWidth: 680, maxHeight: 540) {
-                ShortcutsGuideSheet(
-                    accentColor: settings.theme.accentColor,
-                    onClose: { isShowingShortcuts = false }
-                )
-            }
-        }
-        .overlay {
-            ElasticSheetOverlay(isPresented: $viewModel.isShowingVoiceTranscriber, maxWidth: 720, maxHeight: 560) {
-                VoiceRecorderTranscribeSheet(
-                    viewModel: viewModel,
-                    settings: settings,
-                    onClose: { viewModel.isShowingVoiceTranscriber = false }
-                )
-            }
-        }
-        .overlay {
-            ElasticSheetOverlay(isPresented: $viewModel.isShowingPreflight, maxWidth: 680, maxHeight: 540) {
-                PreflightCheckSheet(
-                    viewModel: viewModel,
-                    settings: settings,
-                    displayMonitor: viewModel.displayMonitor,
-                    director: viewModel.director,
-                    onSnapNotchHUD: { viewModel.onSnapHUDToNotch?() },
-                    onStartPresentation: {
-                        viewModel.setOverlayVisible(true)
-                        if !viewModel.trackingState.isListening {
-                            viewModel.toggleListening()
-                        }
-                    },
-                    onClose: { viewModel.isShowingPreflight = false }
-                )
-            }
-        }
-        .overlay {
-            ElasticSheetOverlay(isPresented: $viewModel.isShowingQADrawer, maxWidth: 740, maxHeight: 560) {
-                QACopilotDrawerView(
-                    viewModel: viewModel,
-                    store: viewModel.qaStore,
-                    settings: settings,
-                    onClose: { viewModel.isShowingQADrawer = false }
-                )
-            }
-        }
-        .overlay {
-            ElasticSheetOverlay(
-                isPresented: Binding(
-                    get: { viewModel.activeCoachReport != nil },
-                    set: { if !$0 { viewModel.activeCoachReport = nil } }
-                ),
-                maxWidth: 720,
-                maxHeight: 560
-            ) {
-                if let report = viewModel.activeCoachReport {
-                    SpeechCoachReportSheet(
-                        report: report,
+    }
+
+    private var mainCanvas: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if !viewModel.isZenMode {
+                    minimalTopHeader
+                    StudioDivider(.horizontal, style: .hairline)
+                    UpdateAvailableBannerView(
+                        updateManager: viewModel.updateManager,
                         accentColor: settings.theme.accentColor,
-                        onJumpToSentence: { idx in viewModel.jumpToSentence(idx) },
-                        onClose: { viewModel.activeCoachReport = nil }
+                        onDismissForVersion: { tag in
+                            viewModel.skipUpdateTag(tag)
+                        }
+                    )
+                }
+
+                if let errorMessage = viewModel.errorMessage, !errorMessage.isEmpty {
+                    errorBanner(message: errorMessage)
+                }
+
+                if !viewModel.isZenMode && !viewModel.isEditing {
+                    VStack(spacing: 4) {
+                        StructuredImportSummaryStrip(
+                            knowledgeStore: viewModel.knowledgeStore,
+                            accent: settings.theme.accentColor,
+                            onOpenQADrawer: { viewModel.isShowingQADrawer = true }
+                        )
+                        PaceAdjustmentBannerView(
+                            knowledgeStore: viewModel.knowledgeStore,
+                            metrics: viewModel.metrics,
+                            currentSectionTitle: viewModel.currentSentence?.sectionTitle,
+                            accent: settings.theme.accentColor
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                }
+
+                if viewModel.isEditing {
+                    ScriptEditorView(viewModel: viewModel, settings: settings)
+                } else {
+                    TeleprompterView(viewModel: viewModel, settings: settings)
+                }
+            }
+
+            // Floating live transcript pill (whisper-quiet, zero buttons)
+            if !viewModel.isZenMode && !viewModel.isEditing && settings.showRecognizedTranscript {
+                whisperTranscriptIsland
+                    .padding(.bottom, 14)
+                    .padding(.horizontal, 24)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(StudioPalette.canvasSurface)
+        .clipShape(RoundedRectangle(cornerRadius: viewModel.isZenMode ? 0 : 12, style: .continuous))
+        .overlay {
+            if !viewModel.isZenMode {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(StudioPalette.specularBorder, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(viewModel.isZenMode ? 0 : 8)
+        .overlay(alignment: .top) {
+            JellyToastPill(event: viewModel.toastEvent)
+                .padding(.top, viewModel.isZenMode ? 18 : 54)
+        }
+    }
+
+    private var referenceSheets: some View {
+        workspace
+            .overlay {
+                ElasticSheetOverlay(isPresented: $isShowingHistory, maxWidth: 720, maxHeight: 620) {
+                    RehearsalHistorySheet(
+                        store: viewModel.rehearsalHistory,
+                        accentColor: settings.theme.accentColor,
+                        onClose: { isShowingHistory = false }
                     )
                 }
             }
-        }
-        .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
-            handleDrop(providers: providers)
-        }
-        .overlay {
-            ElasticSheetOverlay(
-                isPresented: Binding(
-                    get: { viewModel.updateManager.isShowingUpdateSheet },
-                    set: { viewModel.updateManager.isShowingUpdateSheet = $0 }
-                ),
-                maxWidth: 560,
-                maxHeight: 540
-            ) {
-                UpdateDetailSheetView(
-                    updateManager: viewModel.updateManager,
-                    accentColor: settings.theme.accentColor,
-                    onClose: { viewModel.updateManager.isShowingUpdateSheet = false }
-                )
-            }
-        }
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(settings.theme.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8]))
-                    .background(settings.theme.accentColor.opacity(0.09))
-                    .overlay(
-                        Text("ここに .txt / .md 原稿をドロップしてマイ原稿へ追加")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(StudioPalette.inkPrimary)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                            .background(Capsule().fill(StudioPalette.elevatedSurface))
-                            .overlay(Capsule().strokeBorder(settings.theme.accentColor.opacity(0.5), lineWidth: 1))
+            .overlay {
+                ElasticSheetOverlay(isPresented: $isShowingShortcuts, maxWidth: 680, maxHeight: 540) {
+                    ShortcutsGuideSheet(
+                        accentColor: settings.theme.accentColor,
+                        onClose: { isShowingShortcuts = false }
                     )
-                    .padding(12)
+                }
             }
-        }
-        .overlayPreferenceValue(TutorialAnchorBoundsKey.self) { anchors in
-            if viewModel.tutorialController.isPresented {
-                OnboardingSpotlightOverlay(
-                    controller: viewModel.tutorialController,
-                    anchors: anchors,
-                    accentColor: settings.theme.accentColor
+            .overlay {
+                ElasticSheetOverlay(isPresented: $viewModel.isShowingVoiceTranscriber, maxWidth: 720, maxHeight: 560) {
+                    VoiceRecorderTranscribeSheet(
+                        viewModel: viewModel,
+                        settings: settings,
+                        onClose: { viewModel.isShowingVoiceTranscriber = false }
+                    )
+                }
+            }
+    }
+
+    private var presentationSheets: some View {
+        referenceSheets
+            .overlay {
+                ElasticSheetOverlay(isPresented: $viewModel.isShowingPreflight, maxWidth: 680, maxHeight: 540) {
+                    PreflightCheckSheet(
+                        viewModel: viewModel,
+                        settings: settings,
+                        displayMonitor: viewModel.displayMonitor,
+                        director: viewModel.director,
+                        onSnapNotchHUD: { viewModel.onSnapHUDToNotch?() },
+                        onStartPresentation: {
+                            viewModel.setOverlayVisible(true)
+                            if !viewModel.trackingState.isListening {
+                                viewModel.toggleListening()
+                            }
+                        },
+                        onClose: { viewModel.isShowingPreflight = false }
+                    )
+                }
+            }
+            .overlay {
+                ElasticSheetOverlay(isPresented: $viewModel.isShowingQADrawer, maxWidth: 740, maxHeight: 560) {
+                    QACopilotDrawerView(
+                        viewModel: viewModel,
+                        store: viewModel.qaStore,
+                        settings: settings,
+                        onClose: { viewModel.isShowingQADrawer = false }
+                    )
+                }
+            }
+            .overlay {
+                ElasticSheetOverlay(
+                    isPresented: Binding(
+                        get: { viewModel.activeCoachReport != nil },
+                        set: { if !$0 { viewModel.activeCoachReport = nil } }
+                    ),
+                    maxWidth: 720,
+                    maxHeight: 560
+                ) {
+                    if let report = viewModel.activeCoachReport {
+                        SpeechCoachReportSheet(
+                            report: report,
+                            accentColor: settings.theme.accentColor,
+                            onJumpToSentence: { idx in viewModel.jumpToSentence(idx) },
+                            onClose: { viewModel.activeCoachReport = nil }
+                        )
+                    }
+                }
+            }
+            .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
+                handleDrop(providers: providers)
+            }
+    }
+
+    private var updateLayer: some View {
+        presentationSheets
+            .overlay {
+                ElasticSheetOverlay(
+                    isPresented: Binding(
+                        get: { viewModel.updateManager.isShowingUpdateSheet },
+                        set: { viewModel.updateManager.isShowingUpdateSheet = $0 }
+                    ),
+                    maxWidth: 560,
+                    maxHeight: 540
+                ) {
+                    UpdateDetailSheetView(
+                        updateManager: viewModel.updateManager,
+                        accentColor: settings.theme.accentColor,
+                        onClose: { viewModel.updateManager.isShowingUpdateSheet = false }
+                    )
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var dropTargetOverlay: some View {
+        if isDropTargeted {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(settings.theme.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8]))
+                .background(settings.theme.accentColor.opacity(0.09))
+                .overlay(
+                    Text("ここに .txt / .md 原稿をドロップしてマイ原稿へ追加")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(StudioPalette.inkPrimary)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(StudioPalette.elevatedSurface))
+                        .overlay(Capsule().strokeBorder(settings.theme.accentColor.opacity(0.5), lineWidth: 1))
                 )
-                .transition(.opacity)
-            }
+                .padding(12)
         }
-        .onAppear {
-            guard !didScheduleInitialTutorial else { return }
-            didScheduleInitialTutorial = true
+    }
+
+    private func scheduleInitialTutorial() {
+        guard !didScheduleInitialTutorial else { return }
+        didScheduleInitialTutorial = true
+        guard !settings.hasCompletedOnboardingTutorial else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(550))
             guard !settings.hasCompletedOnboardingTutorial else { return }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(550))
-                guard !settings.hasCompletedOnboardingTutorial else { return }
-                settings.showSidebar = true
-                viewModel.isZenMode = false
-                viewModel.tutorialController.startIfNeeded(hasCompleted: settings.hasCompletedOnboardingTutorial)
-            }
+            settings.showSidebar = true
+            viewModel.isZenMode = false
+            viewModel.tutorialController.startIfNeeded(hasCompleted: settings.hasCompletedOnboardingTutorial)
         }
     }
 

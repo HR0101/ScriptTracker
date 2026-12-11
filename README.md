@@ -190,6 +190,12 @@ macOS 14.0 以上（Apple Silicon 推奨 / Command Line Tools の `swift` のみ
 open build/ScriptTracker.app
 ```
 
+### インストールと自動アップデート
+
+Apple Silicon Mac では、配布用 ZIP を展開し、`ScriptTracker.app` を「アプリケーション」など書き込み可能なフォルダに移動してください。自動更新機能が入っていない版からは、この手順で一度入れ替えてください。[GitHub Releases](https://github.com/HR0101/ScriptTracker/releases/latest)
+
+アプリは起動時に最新版を確認し、更新があればダウンロードして SHA-256 とコード署名を検証します。「再起動して適用」で更新できます。設定で「終了時に準備済みの更新を適用」をオンにすると、通常終了時に更新され、次に開いたときから最新版を使えます。手動で確認する場合は、メニューの「ScriptTracker」→「アップデートを確認…」を選んでください。
+
 ### テスト実行
 
 モックテストハーネス（`VirtualClock` + `MockSpeechStreamHarness`）による言い直し・スキップ・同音異義語・ノイズ混入・数値境界・10,000文字超長文スクロール・手動クールダウンの **20件の異常系・境界値テスト** を収録しています。

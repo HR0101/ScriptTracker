@@ -50,15 +50,21 @@ struct ScriptTrackerApp: App {
                     if !didConfigureASRLifecycle {
                         didConfigureASRLifecycle = true
                         let vm = viewModel
-                        appDelegate.onWillTerminate = { [weak vm] in
-                            vm?.flushPendingSave()
-                            vm?.purgeAllEphemeralSpeechCaches()
-                            vm?.asrCoordinator.serverManager.stopSynchronously()
+                        appDelegate.onWillTerminate = { [weak vm, weak settings = settings] in
+                            guard let vm else { return }
+                            vm.flushPendingSave()
+                            vm.purgeAllEphemeralSpeechCaches()
+                            vm.asrCoordinator.serverManager.stopSynchronously()
+                            vm.updateManager.prepareForQuit(installUpdate: settings?.installUpdatesOnQuit == true)
                         }
                         vm.asrCoordinator.prewarmIfNeeded(settings: settings)
                         if settings.autoCheckForUpdates {
                             Task { @MainActor in
-                                try? await Task.sleep(for: .seconds(3))
+                                do {
+                                    try await Task.sleep(for: .seconds(3))
+                                } catch {
+                                    return
+                                }
                                 await vm.checkForUpdates(userInitiated: false)
                             }
                         }

@@ -260,13 +260,19 @@ public final class ScriptTrackerViewModel: ObservableObject {
     }
 
     public func checkForUpdates(userInitiated: Bool) async {
+        guard userInitiated || settings.autoCheckForUpdates else { return }
         await updateManager.checkForUpdates(
             userInitiated: userInitiated,
             skippedTag: userInitiated ? "" : settings.skippedUpdateTag
         )
-        guard userInitiated else { return }
+        if !userInitiated {
+            if settings.autoCheckForUpdates, case .available(let info) = updateManager.state {
+                await updateManager.downloadAndVerifyUpdate(info)
+            }
+            return
+        }
         switch updateManager.state {
-        case .available:
+        case .available, .downloading, .verifying, .readyToInstall:
             updateManager.isShowingUpdateSheet = true
         case .upToDate(let current):
             showToast("ScriptTracker v\(current) は最新です", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)

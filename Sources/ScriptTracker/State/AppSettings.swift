@@ -41,6 +41,7 @@ public final class AppSettings: ObservableObject {
         static let hideAllWindowsFromCapture: Bool = true
         public static let hasCompletedOnboardingTutorial: Bool = false
         public static let autoCheckForUpdates: Bool = true
+        public static let installUpdatesOnQuit: Bool = false
         public static let skippedUpdateTag: String = ""
     }
 
@@ -75,6 +76,7 @@ public final class AppSettings: ObservableObject {
         static let hideAllWindowsFromCapture = "scriptTracker.settings.hideAllWindowsFromCapture"
         static let hasCompletedOnboardingTutorial = "scriptTracker.settings.hasCompletedOnboardingTutorial"
         static let autoCheckForUpdates = "scriptTracker.settings.autoCheckForUpdates"
+        static let installUpdatesOnQuit = "scriptTracker.settings.installUpdatesOnQuit"
         static let skippedUpdateTag = "scriptTracker.settings.skippedUpdateTag"
     }
 
@@ -305,6 +307,13 @@ public final class AppSettings: ObservableObject {
         }
     }
 
+    @Published public var installUpdatesOnQuit: Bool {
+        didSet {
+            guard !isRestoring else { return }
+            userDefaults.set(installUpdatesOnQuit, forKey: Keys.installUpdatesOnQuit)
+        }
+    }
+
     @Published public var skippedUpdateTag: String {
         didSet {
             guard !isRestoring else { return }
@@ -325,7 +334,11 @@ public final class AppSettings: ObservableObject {
         self.init(userDefaults: .standard)
     }
 
-    public init(userDefaults: UserDefaults) {
+    public convenience init(userDefaults: UserDefaults) {
+        self.init(userDefaults: userDefaults, loadCredential: KeychainCredentialStore.migrateFromUserDefaultsIfNeeded)
+    }
+
+    init(userDefaults: UserDefaults, loadCredential: (UserDefaults, String) -> String) {
         self.userDefaults = userDefaults
         self.isRestoring = true
 
@@ -349,10 +362,7 @@ public final class AppSettings: ObservableObject {
             .flatMap(SpeechEngineType.init(rawValue:)) ?? Defaults.speechEngine
         self.cohereModelID = userDefaults.string(forKey: Keys.cohereModelID) ?? Defaults.cohereModelID
         self.cohereLocalPort = min(max(storedPort, 1024), 65535)
-        self.cohereCredential = KeychainCredentialStore.migrateFromUserDefaultsIfNeeded(
-            userDefaults: userDefaults,
-            legacyKey: Keys.cohereCredential
-        )
+        self.cohereCredential = loadCredential(userDefaults, Keys.cohereCredential)
         self.autoStartLocalCohere = (userDefaults.object(forKey: Keys.autoStartLocalCohere) as? Bool) ?? Defaults.autoStartLocalCohere
         self.autoFallbackToAppleSpeech = (userDefaults.object(forKey: Keys.autoFallbackToAppleSpeech) as? Bool) ?? Defaults.autoFallbackToAppleSpeech
         self.allowCloudFallback = (userDefaults.object(forKey: Keys.allowCloudFallback) as? Bool) ?? Defaults.allowCloudFallback
@@ -375,6 +385,7 @@ public final class AppSettings: ObservableObject {
         self.hideAllWindowsFromCapture = (userDefaults.object(forKey: Keys.hideAllWindowsFromCapture) as? Bool) ?? Defaults.hideAllWindowsFromCapture
         self.hasCompletedOnboardingTutorial = (userDefaults.object(forKey: Keys.hasCompletedOnboardingTutorial) as? Bool) ?? Defaults.hasCompletedOnboardingTutorial
         self.autoCheckForUpdates = (userDefaults.object(forKey: Keys.autoCheckForUpdates) as? Bool) ?? Defaults.autoCheckForUpdates
+        self.installUpdatesOnQuit = (userDefaults.object(forKey: Keys.installUpdatesOnQuit) as? Bool) ?? Defaults.installUpdatesOnQuit
         self.skippedUpdateTag = userDefaults.string(forKey: Keys.skippedUpdateTag) ?? Defaults.skippedUpdateTag
 
         self.isRestoring = false
@@ -409,6 +420,7 @@ public final class AppSettings: ObservableObject {
         hudClickThroughEnabled = Defaults.hudClickThroughEnabled
         hideAllWindowsFromCapture = Defaults.hideAllWindowsFromCapture
         autoCheckForUpdates = Defaults.autoCheckForUpdates
+        installUpdatesOnQuit = Defaults.installUpdatesOnQuit
         skippedUpdateTag = Defaults.skippedUpdateTag
     }
 

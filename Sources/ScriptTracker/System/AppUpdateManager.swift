@@ -238,7 +238,7 @@ public final class AppUpdateManager: ObservableObject {
 
     public func checkForUpdates(userInitiated: Bool, skippedTag: String = "") async {
         switch state {
-        case .checking, .downloading, .verifying, .installing:
+        case .checking, .downloading, .verifying, .readyToInstall, .installing:
             return
         default:
             break
@@ -287,8 +287,9 @@ public final class AppUpdateManager: ObservableObject {
             }
 
             let release = try JSONDecoder().decode(GitHubReleaseDTO.self, from: data)
-            guard let zipAsset = selectZipAsset(from: release.assets),
-                  let downloadURL = URL(string: zipAsset.browserDownloadURL),
+            let assetName = "ScriptTracker-\(release.tagName)-arm64.zip"
+            guard let zipAsset = release.assets.first(where: { $0.name == assetName }),
+                  let downloadURL = releaseAssetURL(zipAsset, tag: release.tagName),
                   let htmlURL = URL(string: release.htmlURL)
             else {
                 lastCheckedAt = Date()
@@ -300,16 +301,15 @@ public final class AppUpdateManager: ObservableObject {
                 return
             }
 
-            let manifest = await fetchManifestIfAvailable(from: release.assets)
-            let sha256FromSums = await fetchSHA256FromSumsIfAvailable(
-                from: release.assets,
-                matchingAsset: zipAsset.name
-            )
+            let manifest = await fetchManifestIfAvailable(from: release, matchingAsset: assetName)
 
             let resolvedVersion = resolveVersion(manifest: manifest, tagName: release.tagName)
             let resolvedBuild = manifest?.resolvedBuildNumber
             let resolvedCommitSHA = resolveCommitSHA(manifest: manifest, targetCommitish: release.targetCommitish)
-            let resolvedSHA256 = resolveExpectedSHA256(manifestSHA: manifest?.sha256, sumsSHA: sha256FromSums)
+            var resolvedSHA256 = zipAsset.sha256 ?? manifest?.sha256?.lowercased()
+            if resolvedSHA256.map(AppVersionComparator.isValidSHA256Hex) != true {
+                resolvedSHA256 = await fetchSHA256FromSumsIfAvailable(from: release, matchingAsset: assetName)
+            }
             let publishedDate = parseISO8601Date(release.publishedAt)
 
             let info = ReleaseUpdateInfo(
@@ -346,6 +346,10 @@ public final class AppUpdateManager: ObservableObject {
                 return
             }
 
+            guard info.expectedSHA256 != nil else {
+                state = .failed("最新リリースのSHA-256を取得できませんでした。しばらくしてから再確認してください。")
+                return
+            }
             state = .available(info)
         } catch is CancellationError {
             state = .idle
@@ -359,32 +363,55 @@ public final class AppUpdateManager: ObservableObject {
     }
 
     public func dismissAvailableBanner() {
-        if case .available = state {
+        switch state {
+        case .available:
             state = .idle
+        case .readyToInstall(_, let appURL):
+            try? FileManager.default.removeItem(at: Self.stagingRoot(for: appURL))
+            state = .idle
+        default:
+            break
         }
     }
 
     // MARK: - Download & Verify
 
     public func downloadAndVerifyUpdate(_ info: ReleaseUpdateInfo) async {
-        guard AppVersionComparator.isAllowedDownloadURL(info.downloadURL) else {
+        switch state {
+        case .available, .failed:
+            break
+        default:
+            return
+        }
+
+        guard info.downloadURL == releaseAssetURL(named: info.assetName, tag: info.tagName) else {
             state = .failed("許可されていないダウンロードURLが検出されたため、更新を中止しました。")
+            return
+        }
+        guard let expectedSHA256 = info.expectedSHA256?.lowercased(),
+              AppVersionComparator.isValidSHA256Hex(expectedSHA256) else {
+            state = .failed("SHA-256を確認できないため、更新を中止しました。")
             return
         }
 
         let fileManager = FileManager.default
         let stagingRoot = fileManager.temporaryDirectory
             .appendingPathComponent("ScriptTrackerUpdate-\(UUID().uuidString)", isDirectory: true)
-        let zipURL = stagingRoot.appendingPathComponent(info.assetName)
+        let zipURL = stagingRoot.appendingPathComponent("update.zip")
         let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
 
-        func cleanupStaging() {
-            try? fileManager.removeItem(at: stagingRoot)
+        var keepStaging = false
+        defer {
+            if !keepStaging {
+                try? fileManager.removeItem(at: stagingRoot)
+            }
         }
 
         do {
-            try fileManager.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-            try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            try fileManager.createDirectory(
+                at: stagingRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+            )
+            try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: false)
 
             state = .downloading(progress: 0.0)
 
@@ -396,25 +423,21 @@ public final class AppUpdateManager: ObservableObject {
 
             let (asyncBytes, response) = try await session.bytes(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
-                cleanupStaging()
                 state = .failed("ダウンロード時に無効なサーバー応答を受信しました。")
                 return
             }
 
             guard (200..<300).contains(httpResponse.statusCode) else {
-                cleanupStaging()
                 state = .failed("アップデートファイルのダウンロードに失敗しました（HTTP \(httpResponse.statusCode)）。")
                 return
             }
 
             if let finalURL = httpResponse.url, !AppVersionComparator.isAllowedDownloadURL(finalURL) {
-                cleanupStaging()
                 state = .failed("リダイレクト先URLが許可ドメイン外のため、ダウンロードを中止しました。")
                 return
             }
 
             guard fileManager.createFile(atPath: zipURL.path, contents: nil) else {
-                cleanupStaging()
                 state = .failed("一時ファイルの作成に失敗しました。")
                 return
             }
@@ -470,16 +493,9 @@ public final class AppUpdateManager: ObservableObject {
             let digest = hasher.finalize()
             let computedSHA256 = digest.map { String(format: "%02x", $0) }.joined()
 
-            if let expected = info.expectedSHA256?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased(),
-               !expected.isEmpty
-            {
-                guard computedSHA256 == expected else {
-                    cleanupStaging()
-                    state = .failed("ダウンロードファイルのSHA-256ハッシュが一致しません。安全のため更新を中止しました。")
-                    return
-                }
+            guard computedSHA256 == expectedSHA256 else {
+                state = .failed("ダウンロードファイルのSHA-256ハッシュが一致しません。")
+                return
             }
 
             let dittoResult = try await Self.runProcess(
@@ -487,135 +503,148 @@ public final class AppUpdateManager: ObservableObject {
                 arguments: ["-x", "-k", zipURL.path, extractDir.path]
             )
             guard dittoResult.terminationStatus == 0 else {
-                cleanupStaging()
                 let detail = dittoResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 state = .failed("アップデートアーカイブの展開に失敗しました\(detail.isEmpty ? "" : ": \(detail)")。")
                 return
             }
 
-            guard let appURL = findAppBundle(in: extractDir) else {
-                cleanupStaging()
-                state = .failed("展開されたアーカイブ内に .app バンドルが見つかりませんでした。")
+            let appURL = extractDir.appendingPathComponent("ScriptTracker.app", isDirectory: true)
+            guard let updatedBundle = Bundle(url: appURL),
+                  let identifier = bundle.bundleIdentifier,
+                  updatedBundle.bundleIdentifier == identifier,
+                  updatedBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == info.version,
+                  info.buildNumber == nil || (updatedBundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init) == info.buildNumber
+            else {
+                state = .failed("展開されたアプリの識別子またはバージョンがリリース情報と一致しません。")
                 return
             }
 
             let codesignResult = try await Self.runProcess(
                 executablePath: "/usr/bin/codesign",
-                arguments: ["--verify", "--deep", "--strict", appURL.path]
+                arguments: ["--verify", "--deep", "--strict", "-R=identifier \"\(identifier)\"", appURL.path]
             )
             guard codesignResult.terminationStatus == 0 else {
-                cleanupStaging()
                 let detail = codesignResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 state = .failed("アプリケーションのコード署名検証に失敗しました\(detail.isEmpty ? "" : ": \(detail)")。")
                 return
             }
 
             try? fileManager.removeItem(at: zipURL)
+            keepStaging = true
             state = .readyToInstall(info, stagingAppURL: appURL)
         } catch is CancellationError {
-            cleanupStaging()
             state = .idle
         } catch {
-            cleanupStaging()
             state = .failed("アップデートのダウンロードまたは検証に失敗しました: \(error.localizedDescription)")
         }
     }
 
     // MARK: - Install & Relaunch
 
-    public func installAndRelaunch(stagingAppURL: URL) {
+    public func installAndRelaunch() {
+        if scheduleInstallation(relaunch: true) {
+            NSApp.terminate(nil)
+        }
+    }
+
+    func prepareForQuit(installUpdate: Bool) {
+        guard case .readyToInstall(_, let stagingAppURL) = state else { return }
+        if installUpdate, scheduleInstallation(relaunch: false) {
+            return
+        }
+        try? FileManager.default.removeItem(at: Self.stagingRoot(for: stagingAppURL))
+    }
+
+    private func scheduleInstallation(relaunch: Bool) -> Bool {
+        guard case .readyToInstall(_, let stagingAppURL) = state else { return false }
         let currentAppURL = bundle.bundleURL
         guard currentAppURL.pathExtension.lowercased() == "app" else {
             state = .failed(".appバンドルとして起動していないため自動置換できません。GitHub Releasesから手動更新してください。")
-            return
+            return false
         }
 
+        let stagingRootURL = Self.stagingRoot(for: stagingAppURL)
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: stagingAppURL.path) else {
-            state = .failed("インストール対象のアプリファイルが見つかりませんでした。再度アップデートをダウンロードしてください。")
-            return
-        }
-
         let parentDirectoryURL = currentAppURL.deletingLastPathComponent()
-        guard fileManager.isWritableFile(atPath: parentDirectoryURL.path) else {
-            state = .failed(
-                "インストール先フォルダ（\(parentDirectoryURL.path)）への書き込み権限がありません。書き込み可能なフォルダへアプリを移動するか、GitHub Releasesから手動更新してください。"
-            )
-            return
+        guard fileManager.isWritableFile(atPath: parentDirectoryURL.path),
+              fileManager.isWritableFile(atPath: currentAppURL.path) else {
+            try? fileManager.removeItem(at: stagingRootURL)
+            state = .failed("アプリのインストール先に書き込めません。書き込み可能なフォルダへアプリを移動するか、GitHub Releasesから手動更新してください。")
+            return false
         }
 
-        state = .installing
-
-        let scriptID = UUID().uuidString
-        let scriptURL = URL(fileURLWithPath: "/tmp/scripttracker-updater-\(scriptID).sh")
-        let backupAppURL = parentDirectoryURL
-            .appendingPathComponent("\(currentAppURL.lastPathComponent).backup-\(scriptID)")
-        let stagingRootURL = stagingAppURL.deletingLastPathComponent().deletingLastPathComponent()
-        let currentPID = ProcessInfo.processInfo.processIdentifier
-
-        let scriptContent = """
-        #!/bin/sh
-        set -u
-
-        PID=\(currentPID)
-        TARGET_APP=\(Self.shellQuote(currentAppURL.path))
-        STAGING_APP=\(Self.shellQuote(stagingAppURL.path))
-        BACKUP_APP=\(Self.shellQuote(backupAppURL.path))
-        STAGING_ROOT=\(Self.shellQuote(stagingRootURL.path))
-        SCRIPT_SELF=\(Self.shellQuote(scriptURL.path))
-
-        # 1. Wait for current process to exit (up to 15 seconds)
-        WAITED=0
-        while kill -0 "$PID" 2>/dev/null; do
-            if [ "$WAITED" -ge 30 ]; then
-                break
-            fi
-            sleep 0.5
-            WAITED=$((WAITED + 1))
-        done
-
-        # 2. Backup existing .app
-        if [ -d "$TARGET_APP" ]; then
-            if ! mv "$TARGET_APP" "$BACKUP_APP"; then
-                rm -f "$SCRIPT_SELF"
-                exit 1
-            fi
-        fi
-
-        # 3. Move new .app into place (restore backup on failure)
-        if ! mv "$STAGING_APP" "$TARGET_APP"; then
-            if [ -d "$BACKUP_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
-            fi
-            rm -rf "$STAGING_ROOT" "$SCRIPT_SELF"
-            exit 1
-        fi
-
-        # 4. Clear quarantine and launch updated app
-        xattr -cr "$TARGET_APP" 2>/dev/null || true
-        open -n "$TARGET_APP" 2>/dev/null || true
-
-        # 5. Cleanup backup & temporary files
-        rm -rf "$BACKUP_APP" "$STAGING_ROOT" "$SCRIPT_SELF"
-        exit 0
-        """
-
+        let scriptURL = stagingRootURL.appendingPathComponent("install.sh")
         do {
-            try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            try Self.installScript.write(to: scriptURL, atomically: true, encoding: .utf8)
 
             let launcher = Process()
             launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-            launcher.arguments = [scriptURL.path]
+            launcher.arguments = [
+                scriptURL.path,
+                String(ProcessInfo.processInfo.processIdentifier),
+                currentAppURL.path,
+                stagingAppURL.path,
+                stagingRootURL.path,
+                relaunch ? "1" : "0",
+            ]
             launcher.standardOutput = FileHandle.nullDevice
             launcher.standardError = FileHandle.nullDevice
             try launcher.run()
-
-            NSApp.terminate(nil)
+            state = .installing
+            return true
         } catch {
-            try? fileManager.removeItem(at: scriptURL)
+            try? fileManager.removeItem(at: stagingRootURL)
             state = .failed("アップデート適用スクリプトの起動に失敗しました: \(error.localizedDescription)")
+            return false
         }
+    }
+
+    private static let installScript = """
+    set -eu
+    pid=$1
+    target=$2
+    staged=$3
+    staging_root=$4
+    relaunch=$5
+    transaction=
+    trap '
+        if [ -n "$transaction" ] && [ ! -e "$transaction/previous.app" ]; then
+            /bin/rm -rf "$transaction"
+        fi
+        /bin/rm -rf "$staging_root"
+    ' EXIT
+
+    attempts=0
+    while kill -0 "$pid" 2>/dev/null; do
+        [ "$attempts" -lt 120 ] || exit 1
+        sleep 0.5
+        attempts=$((attempts + 1))
+    done
+
+    # Copy to the destination volume before touching the installed app.
+    transaction=$(/usr/bin/mktemp -d "${target%/*}/.ScriptTrackerUpdate.XXXXXXXX")
+    incoming="$transaction/incoming.app"
+    previous="$transaction/previous.app"
+    if /usr/bin/ditto "$staged" "$incoming" &&
+        /usr/bin/codesign --verify --deep --strict "$incoming" &&
+        /bin/mv "$target" "$previous"; then
+        if /bin/mv "$incoming" "$target"; then
+            if [ "$relaunch" = 0 ] || /usr/bin/open -n "$target"; then
+                /bin/rm -rf "$previous"
+                exit 0
+            fi
+            /bin/mv "$target" "$incoming" || exit 1
+        fi
+        /bin/mv "$previous" "$target" || exit 1
+    fi
+    if [ "$relaunch" = 1 ]; then
+        /usr/bin/open -n "$target"
+    fi
+    exit 1
+    """
+
+    private static func stagingRoot(for appURL: URL) -> URL {
+        appURL.deletingLastPathComponent().deletingLastPathComponent()
     }
 
     public func openReleasePage(_ info: ReleaseUpdateInfo) {
@@ -624,56 +653,42 @@ public final class AppUpdateManager: ObservableObject {
 
     // MARK: - Private Helpers
 
-    private func selectZipAsset(from assets: [GitHubAssetDTO]) -> GitHubAssetDTO? {
-        let zipAssets = assets.filter { $0.name.lowercased().hasSuffix(".zip") }
-        guard !zipAssets.isEmpty else { return nil }
-
-        let scored = zipAssets.sorted { lhs, rhs in
-            assetPriorityScore(lhs.name) > assetPriorityScore(rhs.name)
-        }
-        return scored.first
+    private func releaseAssetURL(named assetName: String, tag: String) -> URL? {
+        let path = "/\(repoOwner)/\(repoName)/releases/download/\(tag)/\(assetName)"
+        return URL(string: "https://github.com\(path)")
     }
 
-    private func assetPriorityScore(_ name: String) -> Int {
-        let lower = name.lowercased()
-        var score = 0
-        if lower.contains("scripttracker") { score += 4 }
-        if lower.contains("arm64") { score += 3 }
-        if lower.contains("macos") { score += 2 }
-        if lower.contains("latest") { score += 1 }
-        return score
+    private func releaseAssetURL(_ asset: GitHubAssetDTO, tag: String) -> URL? {
+        guard let url = URL(string: asset.browserDownloadURL),
+              url == releaseAssetURL(named: asset.name, tag: tag) else { return nil }
+        return url
     }
 
-    private func fetchManifestIfAvailable(from assets: [GitHubAssetDTO]) async -> UpdateManifestDTO? {
-        guard let asset = assets.first(where: { $0.name.lowercased() == "update-manifest.json" }),
-              let url = URL(string: asset.browserDownloadURL),
-              AppVersionComparator.isAllowedDownloadURL(url)
-        else {
+    private func fetchManifestIfAvailable(
+        from release: GitHubReleaseDTO,
+        matchingAsset assetName: String
+    ) async -> UpdateManifestDTO? {
+        guard let data = await fetchReleaseAsset(named: "update-manifest.json", from: release),
+              let manifest = try? JSONDecoder().decode(UpdateManifestDTO.self, from: data),
+              manifest.tag == nil || manifest.tag == release.tagName,
+              manifest.assetName == nil || manifest.assetName == assetName else {
             return nil
         }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("ScriptTracker/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
-        guard let (data, response) = try? await session.data(for: request),
-              let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode)
-        else {
-            return nil
-        }
-
-        return try? JSONDecoder().decode(UpdateManifestDTO.self, from: data)
+        return manifest
     }
 
     private func fetchSHA256FromSumsIfAvailable(
-        from assets: [GitHubAssetDTO],
+        from release: GitHubReleaseDTO,
         matchingAsset assetName: String
     ) async -> String? {
-        guard let asset = assets.first(where: { $0.name.lowercased() == "sha256sums.txt" }),
-              let url = URL(string: asset.browserDownloadURL),
-              AppVersionComparator.isAllowedDownloadURL(url)
+        guard let data = await fetchReleaseAsset(named: "SHA256SUMS.txt", from: release),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return AppVersionComparator.parseSHA256Sums(text, matchingAsset: assetName)
+    }
+
+    private func fetchReleaseAsset(named name: String, from release: GitHubReleaseDTO) async -> Data? {
+        guard let asset = release.assets.first(where: { $0.name == name }),
+              let url = releaseAssetURL(asset, tag: release.tagName)
         else {
             return nil
         }
@@ -686,12 +701,13 @@ public final class AppUpdateManager: ObservableObject {
         guard let (data, response) = try? await session.data(for: request),
               let httpResponse = response as? HTTPURLResponse,
               (200..<300).contains(httpResponse.statusCode),
-              let text = String(data: data, encoding: .utf8)
+              let finalURL = httpResponse.url,
+              AppVersionComparator.isAllowedDownloadURL(finalURL)
         else {
             return nil
         }
 
-        return AppVersionComparator.parseSHA256Sums(text, matchingAsset: assetName)
+        return data
     }
 
     private func resolveVersion(manifest: UpdateManifestDTO?, tagName: String) -> String {
@@ -718,17 +734,6 @@ public final class AppUpdateManager: ObservableObject {
         return nil
     }
 
-    private func resolveExpectedSHA256(manifestSHA: String?, sumsSHA: String?) -> String? {
-        if let sumsSHA, AppVersionComparator.isValidSHA256Hex(sumsSHA) {
-            return sumsSHA.lowercased()
-        }
-        if let manifestSHA = manifestSHA?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           AppVersionComparator.isValidSHA256Hex(manifestSHA) {
-            return manifestSHA
-        }
-        return nil
-    }
-
     private func parseISO8601Date(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
         let withFractional = ISO8601DateFormatter()
@@ -741,38 +746,8 @@ public final class AppUpdateManager: ObservableObject {
         return standard.date(from: raw)
     }
 
-    private func findAppBundle(in directory: URL) -> URL? {
-        let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
-        }
-
-        if let direct = items.first(where: { $0.pathExtension.lowercased() == "app" }) {
-            return direct
-        }
-
-        for item in items {
-            if let nested = try? fm.contentsOfDirectory(
-                at: item,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ),
-               let found = nested.first(where: { $0.pathExtension.lowercased() == "app" })
-            {
-                return found
-            }
-        }
-
-        return nil
-    }
-
     private struct ProcessOutput: Sendable {
         let terminationStatus: Int32
-        let stdout: String
         let stderr: String
     }
 
@@ -785,27 +760,21 @@ public final class AppUpdateManager: ObservableObject {
             process.executableURL = URL(fileURLWithPath: executablePath)
             process.arguments = arguments
 
-            let stdoutPipe = Pipe()
             let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
+            process.standardOutput = FileHandle.nullDevice
             process.standardError = stderrPipe
 
             try process.run()
-            let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
             let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
 
             return ProcessOutput(
                 terminationStatus: process.terminationStatus,
-                stdout: String(data: stdoutData, encoding: .utf8) ?? "",
                 stderr: String(data: stderrData, encoding: .utf8) ?? ""
             )
         }.value
     }
 
-    private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
 }
 
 // MARK: - DTOs
@@ -833,10 +802,18 @@ private struct GitHubReleaseDTO: Decodable {
 private struct GitHubAssetDTO: Decodable {
     let name: String
     let browserDownloadURL: String
+    let digest: String?
+
+    var sha256: String? {
+        guard let digest = digest?.lowercased(), digest.hasPrefix("sha256:") else { return nil }
+        let hash = String(digest.dropFirst("sha256:".count))
+        return AppVersionComparator.isValidSHA256Hex(hash) ? hash : nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case name
         case browserDownloadURL = "browser_download_url"
+        case digest
     }
 }
 
@@ -847,6 +824,7 @@ private struct UpdateManifestDTO: Decodable {
     let buildNumberString: String?
     let commitSHA: String?
     let sha256: String?
+    let assetName: String?
 
     var resolvedBuildNumber: Int? {
         if let buildNumberInt { return buildNumberInt }
@@ -862,6 +840,7 @@ private struct UpdateManifestDTO: Decodable {
         case commitSHA
         case commitSHASnake = "commit_sha"
         case sha256
+        case assetName = "asset_name"
     }
 
     init(from decoder: Decoder) throws {
@@ -880,5 +859,6 @@ private struct UpdateManifestDTO: Decodable {
         self.commitSHA = (try? container.decodeIfPresent(String.self, forKey: .commitSHASnake))
             ?? (try? container.decodeIfPresent(String.self, forKey: .commitSHA))
         self.sha256 = try container.decodeIfPresent(String.self, forKey: .sha256)
+        self.assetName = try container.decodeIfPresent(String.self, forKey: .assetName)
     }
 }

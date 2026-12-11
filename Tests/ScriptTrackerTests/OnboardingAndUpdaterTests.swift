@@ -130,29 +130,89 @@ struct OnboardingAndUpdaterTests {
     }
 
     @MainActor
+    @Test("Update check requires a digest or a published checksum for the matching archive", arguments: [true, false])
+    func updateRequiresChecksum(publishedDigest: Bool) async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ReleaseFixtureProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let repo = publishedDigest ? "ReleaseWithDigest" : "ReleaseWithoutDigest"
+        let manager = AppUpdateManager(repoName: repo, session: session)
+        manager.currentVersion = "1.0.0"
+
+        await manager.checkForUpdates(userInitiated: true)
+
+        switch manager.state {
+        case .available(let info):
+            #expect(publishedDigest)
+            #expect(info.expectedSHA256 == String(repeating: "a", count: 64))
+            #expect(info.assetName == "ScriptTracker-v1.1.0-arm64.zip")
+        case .failed(let message):
+            #expect(!publishedDigest)
+            #expect(message.contains("SHA-256"))
+        default:
+            Issue.record("Unexpected update state: \(manager.state)")
+        }
+    }
+
+    @MainActor
     @Test("AppSettings persists tutorial and updater preferences without resetting tutorial completion")
     func appSettingsPersistence() {
         let suiteName = "com.rhara.ScriptTracker.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let settings = AppSettings(userDefaults: defaults)
+        let settings = AppSettings(userDefaults: defaults, loadCredential: { _, _ in "" })
         #expect(!settings.hasCompletedOnboardingTutorial)
         #expect(settings.autoCheckForUpdates)
+        #expect(!settings.installUpdatesOnQuit)
         #expect(settings.skippedUpdateTag.isEmpty)
 
         settings.hasCompletedOnboardingTutorial = true
         settings.autoCheckForUpdates = false
+        settings.installUpdatesOnQuit = true
         settings.skippedUpdateTag = "v1.0.9"
 
-        let reloaded = AppSettings(userDefaults: defaults)
+        let reloaded = AppSettings(userDefaults: defaults, loadCredential: { _, _ in "" })
         #expect(reloaded.hasCompletedOnboardingTutorial)
         #expect(!reloaded.autoCheckForUpdates)
+        #expect(reloaded.installUpdatesOnQuit)
         #expect(reloaded.skippedUpdateTag == "v1.0.9")
 
         reloaded.resetToDefaults()
         #expect(reloaded.hasCompletedOnboardingTutorial)
         #expect(reloaded.autoCheckForUpdates)
+        #expect(!reloaded.installUpdatesOnQuit)
         #expect(reloaded.skippedUpdateTag.isEmpty)
     }
+}
+
+private final class ReleaseFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let requestURL = request.url else { return }
+        let repo = requestURL.pathComponents[3]
+        let releaseURL = "https://github.com/HR0101/\(repo)/releases"
+        let archive = "ScriptTracker-v1.1.0-arm64.zip"
+        var asset = [
+            "name": archive,
+            "browser_download_url": "\(releaseURL)/download/v1.1.0/\(archive)",
+        ]
+        if repo == "ReleaseWithDigest" {
+            asset["digest"] = "sha256:" + String(repeating: "a", count: 64)
+        }
+        let payload: [String: Any] = [
+            "tag_name": "v1.1.0",
+            "html_url": "\(releaseURL)/tag/v1.1.0",
+            "assets": [asset],
+        ]
+        let response = HTTPURLResponse(url: requestURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: payload))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
