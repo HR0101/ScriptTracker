@@ -1,6 +1,50 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum WorkspacePanel: Hashable {
+    case history, shortcuts, voice, preflight, qa, coach, update
+
+    var size: CGSize {
+        switch self {
+        case .history: CGSize(width: 720, height: 620)
+        case .shortcuts, .preflight: CGSize(width: 680, height: 540)
+        case .voice, .coach: CGSize(width: 720, height: 560)
+        case .qa: CGSize(width: 760, height: 560)
+        case .update: CGSize(width: 560, height: 540)
+        }
+    }
+}
+
+private struct WorkspacePanelFocusKey: EnvironmentKey {
+    static let defaultValue: FocusState<WorkspacePanel?>.Binding? = nil
+}
+
+extension EnvironmentValues {
+    var workspacePanelFocus: FocusState<WorkspacePanel?>.Binding? {
+        get { self[WorkspacePanelFocusKey.self] }
+        set { self[WorkspacePanelFocusKey.self] = newValue }
+    }
+}
+
+private struct WorkspacePanelTrigger: ViewModifier {
+    @Environment(\.workspacePanelFocus) private var focus
+    let panel: WorkspacePanel
+
+    func body(content: Content) -> some View {
+        if let focus {
+            content.focusable().focused(focus, equals: panel)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func workspacePanelTrigger(_ panel: WorkspacePanel) -> some View {
+        modifier(WorkspacePanelTrigger(panel: panel))
+    }
+}
+
 public struct MainContentView: View {
     @ObservedObject public var viewModel: ScriptTrackerViewModel
     @ObservedObject public var settings: AppSettings
@@ -9,6 +53,8 @@ public struct MainContentView: View {
     @State private var isShowingShortcuts = false
     @State private var isDropTargeted = false
     @State private var didScheduleInitialTutorial = false
+    @State private var lastPanel: WorkspacePanel?
+    @FocusState private var focusedPanelTrigger: WorkspacePanel?
 
     public init(viewModel: ScriptTrackerViewModel, settings: AppSettings) {
         self.viewModel = viewModel
@@ -16,7 +62,7 @@ public struct MainContentView: View {
     }
 
     public var body: some View {
-        updateLayer
+        workspaceWithPanel
             .overlay { dropTargetOverlay }
             .overlayPreferenceValue(TutorialAnchorBoundsKey.self) { anchors in
                 if viewModel.tutorialController.isPresented {
@@ -29,6 +75,17 @@ public struct MainContentView: View {
                 }
             }
             .onAppear(perform: scheduleInitialTutorial)
+            .alert("連携先の原稿が変更されています", isPresented: Binding(
+                get: { viewModel.externalFileConflict != nil },
+                set: { if !$0 { viewModel.externalFileConflict = nil } }
+            ), presenting: viewModel.externalFileConflict) { conflict in
+                Button("再読み込み") { viewModel.reloadExternalFile(conflict) }
+                Button("別名で保存…") { viewModel.saveScriptFileAs() }
+                Button("上書き", role: .destructive) { viewModel.overwriteExternalFile(conflict) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { conflict in
+                Text("「\(conflict.url.lastPathComponent)」は別のアプリで変更されています。再読み込みすると、この画面の内容が連携先の内容に置き換わります。")
+            }
     }
 
     private var workspace: some View {
@@ -128,113 +185,113 @@ public struct MainContentView: View {
         }
     }
 
-    private var referenceSheets: some View {
-        workspace
-            .overlay {
-                ElasticSheetOverlay(isPresented: $isShowingHistory, maxWidth: 720, maxHeight: 620) {
-                    RehearsalHistorySheet(
-                        store: viewModel.rehearsalHistory,
-                        accentColor: settings.theme.accentColor,
-                        onClose: { isShowingHistory = false }
-                    )
-                }
-            }
-            .overlay {
-                ElasticSheetOverlay(isPresented: $isShowingShortcuts, maxWidth: 680, maxHeight: 540) {
-                    ShortcutsGuideSheet(
-                        accentColor: settings.theme.accentColor,
-                        onClose: { isShowingShortcuts = false }
-                    )
-                }
-            }
-            .overlay {
-                ElasticSheetOverlay(isPresented: $viewModel.isShowingVoiceTranscriber, maxWidth: 720, maxHeight: 560) {
-                    VoiceRecorderTranscribeSheet(
-                        viewModel: viewModel,
-                        settings: settings,
-                        onClose: { viewModel.isShowingVoiceTranscriber = false }
-                    )
-                }
-            }
+    private var activePanel: WorkspacePanel? {
+        if viewModel.updateManager.isShowingUpdateSheet { return .update }
+        if viewModel.activeCoachReport != nil { return .coach }
+        if viewModel.isShowingQADrawer { return .qa }
+        if viewModel.isShowingPreflight { return .preflight }
+        if viewModel.isShowingVoiceTranscriber { return .voice }
+        if isShowingShortcuts { return .shortcuts }
+        if isShowingHistory { return .history }
+        return nil
     }
 
-    private var presentationSheets: some View {
-        referenceSheets
-            .overlay {
-                ElasticSheetOverlay(isPresented: $viewModel.isShowingPreflight, maxWidth: 680, maxHeight: 540) {
-                    PreflightCheckSheet(
-                        viewModel: viewModel,
-                        settings: settings,
-                        displayMonitor: viewModel.displayMonitor,
-                        director: viewModel.director,
-                        onSnapNotchHUD: { viewModel.onSnapHUDToNotch?() },
-                        onStartPresentation: {
-                            viewModel.setOverlayVisible(true)
-                            if !viewModel.trackingState.isListening {
-                                viewModel.toggleListening()
-                            }
-                        },
-                        onClose: { viewModel.isShowingPreflight = false }
-                    )
-                }
-            }
-            .overlay {
-                ElasticSheetOverlay(isPresented: $viewModel.isShowingQADrawer, maxWidth: 740, maxHeight: 560) {
-                    QACopilotDrawerView(
-                        viewModel: viewModel,
-                        store: viewModel.qaStore,
-                        settings: settings,
-                        onClose: { viewModel.isShowingQADrawer = false }
-                    )
-                }
+    private var workspaceWithPanel: some View {
+        let visiblePanel = activePanel ?? lastPanel
+        return workspace
+            .environment(\.workspacePanelFocus, $focusedPanelTrigger)
+            .disabled(activePanel != nil)
+            .allowsHitTesting(activePanel == nil)
+            .accessibilityHidden(activePanel != nil)
+            .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
+                guard activePanel == nil else { return false }
+                return handleDrop(providers: providers)
             }
             .overlay {
                 ElasticSheetOverlay(
                     isPresented: Binding(
-                        get: { viewModel.activeCoachReport != nil },
-                        set: { if !$0 { viewModel.activeCoachReport = nil } }
+                        get: { activePanel != nil },
+                        set: { if !$0, let activePanel { closePanel(activePanel) } }
                     ),
-                    maxWidth: 720,
-                    maxHeight: 560
+                    maxWidth: visiblePanel?.size.width ?? 720,
+                    maxHeight: visiblePanel?.size.height ?? 560,
+                    dismissOnBackdrop: visiblePanel != .voice
                 ) {
-                    if let report = viewModel.activeCoachReport {
-                        SpeechCoachReportSheet(
-                            report: report,
-                            accentColor: settings.theme.accentColor,
-                            onJumpToSentence: { idx in viewModel.jumpToSentence(idx) },
-                            onClose: { viewModel.activeCoachReport = nil }
-                        )
+                    if let visiblePanel {
+                        panelContent(visiblePanel)
+                            .id(visiblePanel)
+                            .focusSection()
                     }
                 }
             }
-            .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
-                handleDrop(providers: providers)
+            .onChange(of: activePanel, initial: true) { previous, current in
+                if let current {
+                    lastPanel = current
+                } else if let previous {
+                    focusedPanelTrigger = previous == .coach ? .voice : previous
+                }
             }
     }
 
-    private var updateLayer: some View {
-        presentationSheets
-            .overlay {
-                ElasticSheetOverlay(
-                    isPresented: Binding(
-                        get: { viewModel.updateManager.isShowingUpdateSheet },
-                        set: { viewModel.updateManager.isShowingUpdateSheet = $0 }
-                    ),
-                    maxWidth: 560,
-                    maxHeight: 540
-                ) {
-                    UpdateDetailSheetView(
-                        updateManager: viewModel.updateManager,
-                        accentColor: settings.theme.accentColor,
-                        onClose: { viewModel.updateManager.isShowingUpdateSheet = false }
-                    )
-                }
+    private func closePanel(_ panel: WorkspacePanel) {
+        switch panel {
+        case .history: isShowingHistory = false
+        case .shortcuts: isShowingShortcuts = false
+        case .voice: viewModel.isShowingVoiceTranscriber = false
+        case .preflight: viewModel.isShowingPreflight = false
+        case .qa: viewModel.isShowingQADrawer = false
+        case .coach: viewModel.activeCoachReport = nil
+        case .update: viewModel.updateManager.isShowingUpdateSheet = false
+        }
+    }
+
+    @ViewBuilder
+    private func panelContent(_ panel: WorkspacePanel) -> some View {
+        switch panel {
+        case .history:
+            RehearsalHistorySheet(store: viewModel.rehearsalHistory, accentColor: settings.theme.accentColor) {
+                closePanel(.history)
             }
+        case .shortcuts:
+            ShortcutsGuideSheet(accentColor: settings.theme.accentColor) { closePanel(.shortcuts) }
+        case .voice:
+            VoiceRecorderTranscribeSheet(viewModel: viewModel, settings: settings) { closePanel(.voice) }
+        case .preflight:
+            PreflightCheckSheet(
+                viewModel: viewModel,
+                settings: settings,
+                displayMonitor: viewModel.displayMonitor,
+                director: viewModel.director,
+                onSnapNotchHUD: { viewModel.onSnapHUDToNotch?() },
+                onStartPresentation: {
+                    viewModel.setOverlayVisible(true)
+                    if !viewModel.trackingState.isListening {
+                        viewModel.toggleListening()
+                    }
+                },
+                onClose: { closePanel(.preflight) }
+            )
+        case .qa:
+            QACopilotDrawerView(viewModel: viewModel, store: viewModel.qaStore, settings: settings) { closePanel(.qa) }
+        case .coach:
+            if let report = viewModel.activeCoachReport {
+                SpeechCoachReportSheet(
+                    report: report,
+                    accentColor: settings.theme.accentColor,
+                    onJumpToSentence: { viewModel.jumpToSentence($0) },
+                    onClose: { closePanel(.coach) }
+                )
+            }
+        case .update:
+            UpdateDetailSheetView(updateManager: viewModel.updateManager, accentColor: settings.theme.accentColor) {
+                closePanel(.update)
+            }
+        }
     }
 
     @ViewBuilder
     private var dropTargetOverlay: some View {
-        if isDropTargeted {
+        if isDropTargeted && activePanel == nil {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(settings.theme.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8]))
                 .background(settings.theme.accentColor.opacity(0.09))
@@ -347,10 +404,13 @@ public struct MainContentView: View {
             Text(message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(StudioPalette.inkPrimary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
             Spacer()
-            Button("マイク設定") { viewModel.audioDevices.openPrivacyMicSettings() }
-                .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+            if case .error(let speechError) = viewModel.trackingState, speechError == message {
+                Button("マイク設定") { viewModel.audioDevices.openPrivacyMicSettings() }
+                    .buttonStyle(StudioButtonStyle(.secondary, accent: settings.theme.accentColor, compact: true))
+            }
             Button("閉じる") { viewModel.errorMessage = nil }
                 .buttonStyle(StudioButtonStyle(.ghost, accent: settings.theme.accentColor, compact: true))
         }

@@ -325,6 +325,7 @@ public struct LibrarySidebarView: View {
                 ) {
                     viewModel.isShowingPreflight = true
                 }
+                .workspacePanelTrigger(.preflight)
 
                 keycapTile(
                     title: "Q&A",
@@ -335,6 +336,7 @@ public struct LibrarySidebarView: View {
                 ) {
                     viewModel.isShowingQADrawer = true
                 }
+                .workspacePanelTrigger(.qa)
 
                 keycapTile(
                     title: "録音文字",
@@ -345,6 +347,7 @@ public struct LibrarySidebarView: View {
                 ) {
                     viewModel.isShowingVoiceTranscriber = true
                 }
+                .workspacePanelTrigger(.voice)
             }
             .tutorialAnchor(.actionDeckPrep)
         }
@@ -403,6 +406,7 @@ public struct LibrarySidebarView: View {
             }
             .buttonStyle(StudioButtonStyle(.ghost, accent: settings.theme.accentColor, compact: true))
             .help("リハーサル履歴と振り返り")
+            .workspacePanelTrigger(.history)
 
             Button {
                 onShowShortcuts()
@@ -411,6 +415,7 @@ public struct LibrarySidebarView: View {
             }
             .buttonStyle(StudioButtonStyle(.ghost, accent: settings.theme.accentColor, compact: true))
             .help("ショートカット & 演出キューガイド")
+            .workspacePanelTrigger(.shortcuts)
 
             Spacer()
 

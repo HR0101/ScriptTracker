@@ -21,6 +21,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     public let windowPrivacyGuard: WindowPrivacyGuard
     public let tutorialController: OnboardingTutorialController
     public let updateManager: AppUpdateManager
+    let voiceTranscription = FullAudioTranscriptionService()
 
     public var activeEngineTag: String {
         if settings.strictOnDeviceMode { return "APPLE ON-DEVICE ONLY" }
@@ -32,6 +33,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     @Published public var parsedScript: ParsedScript = .empty
     @Published public private(set) var scriptRevision: Int = 0
     @Published public private(set) var interviewRevision: Int = 0
+    @Published var externalFileConflict: ScriptLibraryStore.ExternalFileConflict?
     @Published public var currentTokenIndex: Int = 0
     @Published public var currentSentenceIndex: Int = 0
     @Published public var matchConfidence: Double = 0
@@ -137,6 +139,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
     private var hasPlayedOvertimeAlert: Bool = false
     private var sectionElapsedMap: [String: TimeInterval] = [:]
     private var isSyncingFromLibrary = false
+    private static let pendingRehearsalSaveMessage = "リハーサル履歴を保存できませんでした。「履歴」を開いて再試行してください。"
 
     public init(
         settings: AppSettings? = nil,
@@ -217,6 +220,14 @@ public final class ScriptTrackerViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        rehearsalHistory.$hasUnsavedRecords
+            .filter { !$0 }
+            .sink { [weak self] _ in
+                guard self?.errorMessage == Self.pendingRehearsalSaveMessage else { return }
+                self?.errorMessage = nil
             }
             .store(in: &cancellables)
 
@@ -558,7 +569,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
         let report = SpeechDiffAnalyzer.analyze(
             script: parsedScript,
             transcript: transcript,
-            durationSeconds: max(duration, 1.0)
+            durationSeconds: duration
         )
         activeCoachReport = report
     }
@@ -928,7 +939,12 @@ public final class ScriptTrackerViewModel: ObservableObject {
         )
         loadLibraryItemIntoEditor(item)
         isEditing = true
-        showToast("文字起こしを新規原稿に取り込みました", icon: "waveform.badge.mic", tint: StudioPalette.signalEmerald)
+        if case .error = library.saveStatus {
+            toastEvent = nil
+            errorMessage = "取り込んだ原稿を保存できませんでした。エディタで保存をやり直してください。\n\(library.saveStatus.displayLabel)"
+        } else {
+            showToast("文字起こしを新規原稿に取り込みました", icon: "waveform.badge.mic", tint: StudioPalette.signalEmerald)
+        }
     }
 
     public func handleEditorContentChanged() {
@@ -949,7 +965,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
         library.updateCurrentScript(title: currentTitle)
     }
 
-    public func saveCurrentScript() {
+    private func syncEditorToLibrary() {
         reparseDebounceTask?.cancel()
         reparseDebounceTask = nil
         reparseScript()
@@ -959,25 +975,73 @@ public final class ScriptTrackerViewModel: ObservableObject {
             language: settings.language,
             targetMinutes: settings.targetDurationMinutes
         )
-        library.saveNow()
-        showToast("原稿を保存しました", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+    }
+
+    public func saveCurrentScript() {
+        syncEditorToLibrary()
+        showScriptSaveResult(library.saveNow())
+    }
+
+    func overwriteExternalFile(_ conflict: ScriptLibraryStore.ExternalFileConflict) {
+        guard library.selectedScriptID == conflict.scriptID else { return }
+        syncEditorToLibrary()
+        let result = library.saveNow(overwriting: conflict)
+        if case .externalFileChanged = result {
+            errorMessage = "確認中に連携先の原稿が変更されました。もう一度保存して内容を確認してください。"
+        } else {
+            showScriptSaveResult(result)
+        }
+    }
+
+    func reloadExternalFile(_ conflict: ScriptLibraryStore.ExternalFileConflict) {
+        do {
+            if let item = try library.reloadExternalFile(conflict) {
+                loadLibraryItemIntoEditor(item)
+                if case .error = library.saveStatus {
+                    errorMessage = library.saveStatus.displayLabel
+                } else {
+                    showToast("連携先の原稿を再読み込みしました")
+                }
+            }
+        } catch {
+            errorMessage = "連携先の原稿を読み込めません。ファイルを確認してください。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func showScriptSaveResult(_ result: ScriptLibraryStore.SaveResult) {
+        switch result {
+        case .saved:
+            errorMessage = nil
+            showToast("原稿を保存しました", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+        case .failed:
+            toastEvent = nil
+            errorMessage = "保存先を確認し、⌘S で再試行してください。\n\(library.saveStatus.displayLabel)"
+        case .externalFileChanged(let conflict):
+            toastEvent = nil
+            externalFileConflict = conflict
+        }
     }
 
     public func saveScriptFileAs() {
+        syncEditorToLibrary()
         let suggested = currentTitle.isEmpty ? "presentation_script" : currentTitle
         if let savedPath = ScriptDocumentIO.saveScriptPanel(content: rawScript, suggestedName: suggested) {
-            library.updateCurrentScript(linkedFilePath: savedPath)
-            library.saveNow()
-            showToast("別名で保存しました", icon: "square.and.arrow.down.fill", tint: StudioPalette.signalEmerald)
+            if library.linkSelectedScript(to: savedPath, savedContent: rawScript) {
+                errorMessage = nil
+                showToast("別名で保存しました", icon: "square.and.arrow.down.fill", tint: StudioPalette.signalEmerald)
+            } else {
+                errorMessage = "ファイルは書き出しましたが、原稿ライブラリに保存できませんでした。\n\(library.saveStatus.displayLabel)"
+            }
         }
     }
 
     public func exportTimedScript() {
-        TimedScriptExporter.exportTimedMarkdown(
+        if TimedScriptExporter.exportTimedMarkdown(
             parsedScript: parsedScript,
             targetMinutes: settings.targetDurationMinutes
-        )
-        showToast("時刻付きMarkdownを書き出しました", icon: "square.and.arrow.up.fill")
+        ) {
+            showToast("時刻付きMarkdownを書き出しました", icon: "square.and.arrow.up.fill")
+        }
     }
 
     public func openScriptFile() {
@@ -1056,7 +1120,7 @@ public final class ScriptTrackerViewModel: ObservableObject {
             let count = knowledgeStore.loadQADeck(from: raw, sourceName: url.lastPathComponent, isListenerMode: isListenerMode)
             errorMessage = nil
             let label = isListenerMode ? "聴講質問" : "Q&Aデッキ"
-            showToast("\(label)を \(count) 件読み込みました", icon: "bolt.bubble.fill", tint: StudioPalette.signalEmerald)
+            showToast("\(label)を \(count) 件読み込みました", icon: "questionmark.bubble.fill", tint: StudioPalette.signalEmerald)
         } catch {
             errorMessage = "Q&Aファイルの読み込みに失敗しました: \(error.localizedDescription)"
         }
@@ -1110,7 +1174,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
         case .idle, .paused, .error:
             errorMessage = nil
             if isEditing {
-                saveCurrentScript()
+                syncEditorToLibrary()
+                library.flushPendingSave()
                 isEditing = false
             }
             knowledgeStore.setReadFrozen(true)
@@ -1199,8 +1264,14 @@ public final class ScriptTrackerViewModel: ObservableObject {
                 averageCharsPerMinute: metrics.charactersPerMinute,
                 sectionTimings: sectionTimings
             )
-            rehearsalHistory.addRecord(record)
-            showToast("リハーサル履歴を記録しました", icon: "checkmark.seal.fill", tint: StudioPalette.signalEmerald)
+            if rehearsalHistory.addRecord(record) {
+                showToast("リハーサル履歴を記録しました", icon: "checkmark.seal.fill", tint: StudioPalette.signalEmerald)
+            } else {
+                errorMessage = rehearsalHistory.isReadOnly
+                    ? rehearsalHistory.storageError
+                    : Self.pendingRehearsalSaveMessage
+                if rehearsalHistory.isReadOnly { return }
+            }
         }
         resetProgress()
     }
@@ -1282,7 +1353,8 @@ public final class ScriptTrackerViewModel: ObservableObject {
             speechService.stop()
         }
         if isEditing {
-            saveCurrentScript()
+            syncEditorToLibrary()
+            library.flushPendingSave()
         }
         guard !parsedScript.tokens.isEmpty else { return }
 

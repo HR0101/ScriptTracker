@@ -130,6 +130,7 @@ public struct ElasticSheetOverlay<Content: View>: View {
     @Binding public var isPresented: Bool
     public var maxWidth: CGFloat
     public var maxHeight: CGFloat
+    public var dismissOnBackdrop: Bool
     @ViewBuilder public var content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -141,11 +142,13 @@ public struct ElasticSheetOverlay<Content: View>: View {
         isPresented: Binding<Bool>,
         maxWidth: CGFloat = 720,
         maxHeight: CGFloat = 600,
+        dismissOnBackdrop: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self._isPresented = isPresented
         self.maxWidth = maxWidth
         self.maxHeight = maxHeight
+        self.dismissOnBackdrop = dismissOnBackdrop
         self.content = content
     }
 
@@ -155,7 +158,8 @@ public struct ElasticSheetOverlay<Content: View>: View {
                 Color.black.opacity(0.24)
                     .ignoresSafeArea()
                     .transition(.opacity)
-                    .onTapGesture { isPresented = false }
+                    .onTapGesture { if dismissOnBackdrop { isPresented = false } }
+                    .accessibilityHidden(true)
 
                 VStack(spacing: 0) {
                     Capsule()
@@ -180,7 +184,7 @@ public struct ElasticSheetOverlay<Content: View>: View {
                 .clipShape(ElasticArchSheetShape(cornerRadius: 20, bowOffset: bowOffset))
                 .padding(.horizontal, 24)
                 .padding(.bottom, 16)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .onChange(of: isPresented) { _, show in
@@ -199,7 +203,7 @@ public struct ElasticSheetOverlay<Content: View>: View {
                     }
                 }
             } else {
-                withAnimation(ElasticMotion.liquidClose) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.18) : ElasticMotion.liquidClose) {
                     bowOffset = 0
                     sheetVisible = false
                 }
@@ -214,6 +218,26 @@ public struct ElasticSheetOverlay<Content: View>: View {
         .onDisappear {
             archTask?.cancel()
         }
+    }
+}
+
+private struct PanelCloseFocus: ViewModifier {
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusable()
+            .focused($focused)
+            .task {
+                await Task.yield()
+                focused = true
+            }
+    }
+}
+
+extension View {
+    func panelCloseFocus() -> some View {
+        modifier(PanelCloseFocus())
     }
 }
 

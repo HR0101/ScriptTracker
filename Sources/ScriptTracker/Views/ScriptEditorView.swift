@@ -159,7 +159,7 @@ public struct ScriptEditorView: View {
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(StudioButtonStyle(.ghost, accent: settings.theme.accentColor, compact: true))
-            .help("今すぐ保存（外部ファイル連携時は上書き）⌘S")
+            .help("今すぐ保存（連携先に変更があれば確認）⌘S")
 
             Menu {
                 Button("現在の原稿を複製 (⌘D)") {
@@ -240,7 +240,9 @@ public struct ScriptEditorView: View {
                 .foregroundStyle(StudioPalette.signalAmber)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("読み取り専用リカバリモード（元データを退避済み）")
+                Text(viewModel.library.lastCorruptedBackupURL == nil
+                     ? "読み取り専用リカバリモード（元データの退避が必要です）"
+                     : "読み取り専用リカバリモード（元データを退避済み）")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(StudioPalette.inkPrimary)
                 Text("scripts.json の読み込みに失敗したため既存ファイルを保護しています。退避ファイルを確認するか、ライブラリを初期化して続行してください。")
@@ -260,7 +262,11 @@ public struct ScriptEditorView: View {
 
             Button("新規初期化して編集再開") {
                 viewModel.library.exitRecoveryModeAndResetLibrary()
-                viewModel.showToast("ライブラリを再初期化しました", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+                if case .error = viewModel.library.saveStatus {
+                    viewModel.errorMessage = viewModel.library.saveStatus.displayLabel
+                } else {
+                    viewModel.showToast("ライブラリを再初期化しました", icon: "checkmark.circle.fill", tint: StudioPalette.signalEmerald)
+                }
             }
             .buttonStyle(StudioButtonStyle(.primary, accent: settings.theme.accentColor, compact: true))
         }

@@ -73,9 +73,14 @@ public struct RehearsalRecord: Identifiable, Codable, Equatable, Sendable {
 public final class RehearsalHistoryStore: ObservableObject {
     public static let maxRecords = 50
     @Published public private(set) var records: [RehearsalRecord] = []
+    @Published public private(set) var storageError: String?
+    @Published private(set) var hasUnsavedRecords = false
+    @Published private(set) var canUndoDeletion = false
+    private(set) var isReadOnly = false
 
     private let fileURL: URL
     private let fileManager: FileManager
+    private var lastDeletedRecord: RehearsalRecord?
 
     public init(storageURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -83,26 +88,44 @@ public final class RehearsalHistoryStore: ObservableObject {
         load()
     }
 
-    public func addRecord(_ record: RehearsalRecord) {
+    @discardableResult
+    public func addRecord(_ record: RehearsalRecord) -> Bool {
+        guard !isReadOnly else { return false }
         records.removeAll { $0.id == record.id }
         records.insert(record, at: 0)
         records.sort { $0.date > $1.date }
         if records.count > Self.maxRecords {
             records = Array(records.prefix(Self.maxRecords))
         }
-        save()
+        if records.count == Self.maxRecords { lastDeletedRecord = nil }
+        canUndoDeletion = lastDeletedRecord != nil
+        hasUnsavedRecords = true
+        return retrySave()
     }
 
     public func deleteRecord(id: UUID) {
-        let before = records.count
-        records.removeAll { $0.id == id }
-        if records.count != before { save() }
+        guard let record = records.first(where: { $0.id == id }),
+              save(records.filter { $0.id != id }) else { return }
+        lastDeletedRecord = record
+        canUndoDeletion = true
     }
 
     public func clearAll() {
-        guard !records.isEmpty else { return }
-        records.removeAll()
-        save()
+        guard !records.isEmpty, save([]) else { return }
+        lastDeletedRecord = nil
+        canUndoDeletion = false
+    }
+
+    func undoDeletion() {
+        guard let lastDeletedRecord,
+              save((records + [lastDeletedRecord]).sorted { $0.date > $1.date }) else { return }
+        self.lastDeletedRecord = nil
+        canUndoDeletion = false
+    }
+
+    @discardableResult
+    func retrySave() -> Bool {
+        save(records)
     }
 
     private static func defaultStorageURL(fileManager: FileManager) -> URL {
@@ -114,22 +137,24 @@ public final class RehearsalHistoryStore: ObservableObject {
     }
 
     private func load() {
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            records = []
-            return
-        }
         do {
             let data = try Data(contentsOf: fileURL)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let decoded = try decoder.decode([RehearsalRecord].self, from: data)
             records = Array(decoded.sorted { $0.date > $1.date }.prefix(Self.maxRecords))
-        } catch {
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             records = []
+        } catch {
+            let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            if underlying?.domain == NSPOSIXErrorDomain, underlying?.code == Int(POSIXErrorCode.ENOTDIR.rawValue) { return }
+            isReadOnly = true
+            storageError = "リハーサル履歴を読み込めません。元のファイルを確認してからアプリを開き直してください。"
         }
     }
 
-    private func save() {
+    private func save(_ updatedRecords: [RehearsalRecord]) -> Bool {
+        guard !isReadOnly else { return false }
         do {
             let directory = fileURL.deletingLastPathComponent()
             if !fileManager.fileExists(atPath: directory.path) {
@@ -138,9 +163,16 @@ public final class RehearsalHistoryStore: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(records)
+            let data = try encoder.encode(updatedRecords)
             try data.write(to: fileURL, options: [.atomic])
-        } catch {}
+            records = updatedRecords
+            hasUnsavedRecords = false
+            storageError = nil
+            return true
+        } catch {
+            storageError = "履歴を保存できません。保存先を確認して再試行してください。\n\(error.localizedDescription)"
+            return false
+        }
     }
 }
 
@@ -218,6 +250,7 @@ public struct RehearsalHistorySheet: View {
                         Label("すべて削除", systemImage: "trash")
                     }
                     .buttonStyle(StudioButtonStyle(.destructive, accent: accentColor, compact: true))
+                    .focusable()
                     .confirmationDialog("すべてのリハーサル履歴を削除しますか？", isPresented: $isShowingClearConfirmation, titleVisibility: .visible) {
                         Button("すべて削除", role: .destructive) {
                             store.clearAll()
@@ -230,11 +263,37 @@ public struct RehearsalHistorySheet: View {
                 Button("閉じる", action: onClose)
                     .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
                     .keyboardShortcut(.cancelAction)
+                    .panelCloseFocus()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
 
             StudioDivider(.horizontal, style: .etched)
+
+            if let storageError = store.storageError {
+                HStack {
+                    Text(storageError)
+                        .foregroundStyle(StudioPalette.signalAmber)
+                    Spacer()
+                    if store.hasUnsavedRecords {
+                        Button("再試行") { store.retrySave() }
+                            .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
+                            .focusable()
+                    }
+                }
+                .font(.system(size: 12))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+            }
+
+            if store.canUndoDeletion {
+                Button("直前の削除を取り消す") { store.undoDeletion() }
+                    .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
+                    .focusable()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+            }
 
             if store.records.isEmpty {
                 VStack(spacing: 12) {
@@ -391,6 +450,7 @@ public struct RehearsalHistorySheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusable()
 
             Button {
                 store.deleteRecord(id: record.id)
@@ -400,6 +460,8 @@ public struct RehearsalHistorySheet: View {
                     .foregroundStyle(StudioPalette.inkTertiary)
             }
             .buttonStyle(.plain)
+            .focusable()
+            .accessibilityLabel("リハーサル履歴「\(record.scriptTitle.isEmpty ? "無題の原稿" : record.scriptTitle)」を削除")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

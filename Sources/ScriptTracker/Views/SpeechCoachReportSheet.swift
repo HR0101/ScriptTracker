@@ -47,6 +47,7 @@ public struct SpeechCoachReportSheet: View {
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
                     .keyboardShortcut(.cancelAction)
+                    .panelCloseFocus()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -65,8 +66,8 @@ public struct SpeechCoachReportSheet: View {
                         )
                         kpiCard(
                             label: "話すペース",
-                            value: "\(Int(report.charsPerMinute.rounded())) 字/分",
-                            sub: report.paceAssessment,
+                            value: report.paceDisplayValue,
+                            sub: report.hasMeasuredPace ? report.paceAssessment : "音声の長さが不明です",
                             tint: accentColor
                         )
                         kpiCard(

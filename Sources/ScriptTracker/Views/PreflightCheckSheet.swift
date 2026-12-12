@@ -65,6 +65,7 @@ public struct PreflightCheckSheet: View {
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
                     .keyboardShortcut(.cancelAction)
+                    .panelCloseFocus()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)

@@ -46,10 +46,11 @@ public enum TimedScriptExporter {
     }
 
     @MainActor
-    public static func exportTimedMarkdown(parsedScript: ParsedScript, targetMinutes: Double) {
+    @discardableResult
+    public static func exportTimedMarkdown(parsedScript: ParsedScript, targetMinutes: Double) -> Bool {
         let markdown = buildTimedMarkdown(from: parsedScript, targetMinutes: targetMinutes)
         let base = parsedScript.title.isEmpty ? "ScriptTracker_Timed" : "\(parsedScript.title)_Timed"
-        ScriptDocumentIO.saveScriptPanel(content: markdown, suggestedName: "\(base).md")
+        return ScriptDocumentIO.saveScriptPanel(content: markdown, suggestedName: "\(base).md") != nil
     }
 
     private static func formatTimestamp(_ seconds: TimeInterval) -> String {
@@ -82,6 +83,7 @@ public struct ShortcutsGuideSheet: View {
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.primary, accent: accentColor, compact: true))
                     .keyboardShortcut(.cancelAction)
+                    .panelCloseFocus()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)

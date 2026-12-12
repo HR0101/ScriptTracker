@@ -44,6 +44,11 @@ public struct SpeechCoachReport: Equatable, Sendable {
     public let sentenceStatuses: [SentenceMatchStatus]
     public let skippedSentences: [SentenceMatchStatus]
 
+    var hasMeasuredPace: Bool { durationSeconds > 0 && spokenCharCount > 0 }
+    var paceDisplayValue: String {
+        hasMeasuredPace ? "\(Int(charsPerMinute.rounded())) 字/分" : "未計測"
+    }
+
     public init(
         scriptTitle: String,
         durationSeconds: TimeInterval,
@@ -72,9 +77,9 @@ public struct SpeechCoachReport: Equatable, Sendable {
         var lines: [String] = [
             "# スピーチ診断レポート: \(scriptTitle)",
             "",
-            "- **所要時間**: \(Self.formatDuration(durationSeconds))",
+            "- **所要時間**: \(durationSeconds > 0 ? Self.formatDuration(durationSeconds) : "未計測")",
             "- **発話文字数**: \(spokenCharCount)文字",
-            "- **話すペース**: \(Int(charsPerMinute.rounded()))字/分（\(paceAssessment)）",
+            "- **話すペース**: \(hasMeasuredPace ? "\(paceDisplayValue)（\(paceAssessment)）" : paceDisplayValue)",
             "- **台本カバー率**: \(Int((coverageRate * 100).rounded()))%（\(sentenceStatuses.count - skippedSentences.count)/\(sentenceStatuses.count)文）",
             "- **フィラー語合計**: \(totalFillerCount)回",
             "",
@@ -121,7 +126,7 @@ public enum SpeechDiffAnalyzer {
         transcript: String,
         durationSeconds: TimeInterval
     ) -> SpeechCoachReport {
-        let safeDuration = max(0.0, durationSeconds)
+        let safeDuration = durationSeconds.isFinite ? max(0.0, durationSeconds) : 0
         let spokenCharCount = transcript.reduce(into: 0) { count, ch in
             if !ch.isWhitespace && !ch.isNewline { count += 1 }
         }

@@ -132,6 +132,9 @@ public final class ASREngineCoordinator: ObservableObject {
         settings: AppSettings,
         waitForLocalStartup: Bool
     ) async -> ResolvedASREngine {
+        if settings.strictOnDeviceMode {
+            return applyResolution(.appleSpeech(fallbackNotice: nil))
+        }
         switch settings.speechEngine {
         case .appleSpeech:
             return applyResolution(.appleSpeech(fallbackNotice: nil))

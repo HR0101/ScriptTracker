@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 
 public struct SavedScriptItem: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
@@ -10,6 +11,7 @@ public struct SavedScriptItem: Identifiable, Codable, Equatable, Sendable {
     public var updatedAt: Date
     public var isPinned: Bool
     public var linkedFilePath: String?
+    var linkedFileDigest: String?
 
     public init(
         id: UUID = UUID(),
@@ -56,6 +58,18 @@ public enum SaveStatus: Equatable, Sendable {
 
 @MainActor
 public final class ScriptLibraryStore: ObservableObject {
+    public struct ExternalFileConflict: Equatable {
+        let scriptID: UUID
+        let url: URL
+        let digest: String
+    }
+
+    public enum SaveResult: Equatable {
+        case saved
+        case failed
+        case externalFileChanged(ExternalFileConflict)
+    }
+
     @Published public private(set) var items: [SavedScriptItem] = []
     @Published public var selectedScriptID: UUID? {
         didSet {
@@ -67,7 +81,11 @@ public final class ScriptLibraryStore: ObservableObject {
     @Published public private(set) var isReadOnlyRecoveryMode: Bool = false
     @Published public private(set) var lastCorruptedBackupURL: URL?
 
-    private static let recoveryModeErrorMessage = "読み込み失敗（元データを退避しました）"
+    private var recoveryModeErrorMessage: String {
+        lastCorruptedBackupURL == nil
+            ? "元の原稿データを退避できません。保存先を確認してから再試行してください。"
+            : "読み込み失敗（元データを退避しました）"
+    }
 
     private let fileManager: FileManager
     private let userDefaults: UserDefaults
@@ -77,6 +95,7 @@ public final class ScriptLibraryStore: ObservableObject {
     private let autoSaveSubject = PassthroughSubject<Void, Never>()
     private var cancellables = Set<AnyCancellable>()
     private var isBootstrapping = true
+    private var hasPendingChanges = false
 
     private lazy var encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -140,7 +159,7 @@ public final class ScriptLibraryStore: ObservableObject {
             .sink { [weak self] in
                 guard let self else { return }
                 guard case .unsaved = self.saveStatus else { return }
-                self.persistLibrary(writeLinkedExternalFile: false)
+                self.persistLibrary()
             }
             .store(in: &cancellables)
     }
@@ -158,13 +177,13 @@ public final class ScriptLibraryStore: ObservableObject {
                 self.lastCorruptedBackupURL = backupCorruptedLibraryFile(from: storageURL)
                 self.isReadOnlyRecoveryMode = true
                 self.items = makeSampleItems()
-                self.saveStatus = .error(Self.recoveryModeErrorMessage)
+                self.saveStatus = .error(recoveryModeErrorMessage)
             }
         } else {
             self.isReadOnlyRecoveryMode = false
             self.lastCorruptedBackupURL = nil
             self.items = makeSampleItems()
-            persistLibrary(writeLinkedExternalFile: false)
+            persistLibrary()
         }
 
         restoreSelectedScriptID()
@@ -194,21 +213,28 @@ public final class ScriptLibraryStore: ObservableObject {
 
     public func exitRecoveryModeAndResetLibrary() {
         guard isReadOnlyRecoveryMode else { return }
+        if lastCorruptedBackupURL == nil {
+            lastCorruptedBackupURL = backupCorruptedLibraryFile(from: storageURL)
+        }
+        guard lastCorruptedBackupURL != nil else {
+            saveStatus = .error(recoveryModeErrorMessage)
+            return
+        }
         isReadOnlyRecoveryMode = false
         if items.isEmpty {
             items = makeSampleItems()
             selectedScriptID = sortedItems.first?.id
         }
-        persistLibrary(writeLinkedExternalFile: false)
+        if !persistLibrary() { isReadOnlyRecoveryMode = true }
     }
 
     public func flushPendingSave() {
         guard !isReadOnlyRecoveryMode else {
-            saveStatus = .error(Self.recoveryModeErrorMessage)
+            saveStatus = .error(recoveryModeErrorMessage)
             return
         }
-        if case .unsaved = saveStatus {
-            persistLibrary(writeLinkedExternalFile: false)
+        if hasPendingChanges {
+            persistLibrary()
         }
     }
 
@@ -265,7 +291,7 @@ public final class ScriptLibraryStore: ObservableObject {
         )
         items.append(newItem)
         selectedScriptID = newItem.id
-        persistLibrary(writeLinkedExternalFile: false)
+        persistLibrary()
         return newItem
     }
 
@@ -305,6 +331,7 @@ public final class ScriptLibraryStore: ObservableObject {
         }
         if let linkedFilePath, updated.linkedFilePath != linkedFilePath {
             updated.linkedFilePath = linkedFilePath
+            updated.linkedFileDigest = nil
             hasChanges = true
         }
 
@@ -312,12 +339,64 @@ public final class ScriptLibraryStore: ObservableObject {
 
         updated.updatedAt = Date()
         items[index] = updated
+        hasPendingChanges = true
         saveStatus = .unsaved
         autoSaveSubject.send(())
     }
 
-    public func saveNow() {
-        persistLibrary(writeLinkedExternalFile: true)
+    @discardableResult
+    public func saveNow(overwriting confirmedConflict: ExternalFileConflict? = nil) -> SaveResult {
+        guard persistLibrary() else { return .failed }
+        guard let current = selectedScript,
+              let rawPath = current.linkedFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else { return .saved }
+
+        let url = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath)
+        do {
+            let diskContent = try ScriptDocumentIO.readScriptFile(at: url)
+            let diskDigest = Self.digest(of: diskContent)
+            let editorDigest = Self.digest(of: current.content)
+            if diskDigest != editorDigest {
+                let conflict = ExternalFileConflict(scriptID: current.id, url: url, digest: diskDigest)
+                guard diskDigest == current.linkedFileDigest || confirmedConflict == conflict else {
+                    saveStatus = .error("連携先の原稿が変更されています。再読み込み、別名保存、または上書きを選んでください。")
+                    return .externalFileChanged(conflict)
+                }
+                try current.content.write(to: url, atomically: true, encoding: .utf8)
+            }
+            if current.linkedFileDigest != editorDigest {
+                return storeLink(path: rawPath, content: current.content, id: current.id) ? .saved : .failed
+            }
+            return .saved
+        } catch {
+            saveStatus = .error("連携先の原稿を保存できません。ファイルを確認するか、別名で保存してください。\n\(error.localizedDescription)")
+            return .failed
+        }
+    }
+
+    @discardableResult
+    func linkSelectedScript(to path: String, savedContent: String) -> Bool {
+        guard let id = selectedScriptID else { return false }
+        return storeLink(path: path, content: savedContent, id: id)
+    }
+
+    func reloadExternalFile(_ conflict: ExternalFileConflict) throws -> SavedScriptItem? {
+        guard selectedScriptID == conflict.scriptID else { return nil }
+        let content = try ScriptDocumentIO.readScriptFile(at: conflict.url)
+        updateCurrentScript(content: content)
+        _ = storeLink(path: conflict.url.path, content: content, id: conflict.scriptID)
+        return selectedScript
+    }
+
+    private func storeLink(path: String, content: String, id: UUID) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        items[index].linkedFilePath = path
+        items[index].linkedFileDigest = Self.digest(of: content)
+        return persistLibrary()
+    }
+
+    private static func digest(of content: String) -> String {
+        Data(SHA256.hash(data: Data(content.utf8))).base64EncodedString()
     }
 
     @discardableResult
@@ -335,7 +414,7 @@ public final class ScriptLibraryStore: ObservableObject {
         )
         items.append(copy)
         selectedScriptID = copy.id
-        persistLibrary(writeLinkedExternalFile: false)
+        persistLibrary()
         return copy
     }
 
@@ -345,13 +424,13 @@ public final class ScriptLibraryStore: ObservableObject {
         if selectedScriptID == id {
             selectedScriptID = sortedItems.first?.id
         }
-        persistLibrary(writeLinkedExternalFile: false)
+        persistLibrary()
     }
 
     public func togglePin(id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items[index].isPinned.toggle()
-        persistLibrary(writeLinkedExternalFile: false)
+        persistLibrary()
     }
 
     @discardableResult
@@ -366,7 +445,7 @@ public final class ScriptLibraryStore: ObservableObject {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = trimmedTitle.isEmpty ? "インポートされた原稿" : trimmedTitle
 
-        let imported = SavedScriptItem(
+        var imported = SavedScriptItem(
             title: resolvedTitle,
             content: content,
             language: language,
@@ -375,17 +454,20 @@ public final class ScriptLibraryStore: ObservableObject {
             isPinned: false,
             linkedFilePath: resolvedPath
         )
+        if resolvedPath != nil { imported.linkedFileDigest = Self.digest(of: content) }
 
         items.append(imported)
         selectedScriptID = imported.id
-        persistLibrary(writeLinkedExternalFile: false)
+        persistLibrary()
         return imported
     }
 
-    private func persistLibrary(writeLinkedExternalFile: Bool) {
+    @discardableResult
+    private func persistLibrary() -> Bool {
+        hasPendingChanges = true
         guard !isReadOnlyRecoveryMode else {
-            saveStatus = .error(Self.recoveryModeErrorMessage)
-            return
+            saveStatus = .error(recoveryModeErrorMessage)
+            return false
         }
 
         saveStatus = .saving
@@ -399,18 +481,12 @@ public final class ScriptLibraryStore: ObservableObject {
             let data = try encoder.encode(items)
             try data.write(to: storageURL, options: [.atomic])
 
-            if writeLinkedExternalFile,
-               let current = selectedScript,
-               let rawPath = current.linkedFilePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawPath.isEmpty {
-                let expandedPath = (rawPath as NSString).expandingTildeInPath
-                let externalURL = URL(fileURLWithPath: expandedPath)
-                try current.content.write(to: externalURL, atomically: true, encoding: .utf8)
-            }
-
+            hasPendingChanges = false
             saveStatus = .saved(Date())
+            return true
         } catch {
             saveStatus = .error(error.localizedDescription)
+            return false
         }
     }
 }

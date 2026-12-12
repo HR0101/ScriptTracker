@@ -9,7 +9,12 @@ public final class FullAudioTranscriptionService: ObservableObject {
     @Published public private(set) var isTranscribing: Bool = false
     @Published public private(set) var recordingDuration: TimeInterval = 0
     @Published public private(set) var audioLevel: Float = 0
-    @Published public var transcribedText: String = ""
+    @Published public var transcribedText: String = "" {
+        didSet {
+            if transcribedText.isEmpty { transcriptDuration = 0 }
+        }
+    }
+    @Published public private(set) var transcriptDuration: TimeInterval? = 0
     @Published public private(set) var statusMessage: String = "録音ボタンを押して話し始めると、停止後に全文を文字起こしします。"
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var lastAudioURL: URL?
@@ -17,6 +22,7 @@ public final class FullAudioTranscriptionService: ObservableObject {
     private var audioEngine: AVAudioEngine?
     private var isTapInstalled = false
     private var levelTimerTask: Task<Void, Never>?
+    private var microphonePermissionTask: Task<Void, Never>?
     private var transcriptionTask: Task<Void, Never>?
 
     private var chunkWriter: StreamingAudioChunkWriter?
@@ -27,17 +33,20 @@ public final class FullAudioTranscriptionService: ObservableObject {
 
     deinit {
         levelTimerTask?.cancel()
+        microphonePermissionTask?.cancel()
         transcriptionTask?.cancel()
     }
 
     public func startRecording() {
-        guard !isRecording, !isTranscribing else { return }
+        guard !isRecording, !isTranscribing, microphonePermissionTask == nil else { return }
         errorMessage = nil
         statusMessage = "マイク権限を確認中..."
 
-        Task { [weak self] in
+        microphonePermissionTask = Task { [weak self] in
             guard let self else { return }
             let micGranted = await self.requestMicrophoneAccess()
+            guard !Task.isCancelled else { return }
+            self.microphonePermissionTask = nil
             guard micGranted else {
                 self.errorMessage = "マイク権限が許可されていません。「システム設定 > プライバシーとセキュリティ > マイク」を確認してください。"
                 self.statusMessage = "マイク権限が必要です。"
@@ -66,6 +75,7 @@ public final class FullAudioTranscriptionService: ObservableObject {
         lastAudioURL = chunkURLs.last
         transcribeChunkFiles(
             urls: chunkURLs,
+            recordingLength: duration,
             settings: settings,
             coordinator: coordinator,
             applyRetentionAfterward: true
@@ -73,11 +83,12 @@ public final class FullAudioTranscriptionService: ObservableObject {
     }
 
     public func transcribeImportedAudio(url: URL, settings: AppSettings, coordinator: ASREngineCoordinator) {
-        guard !isRecording, !isTranscribing else { return }
+        guard !isRecording, !isTranscribing, microphonePermissionTask == nil else { return }
         errorMessage = nil
         lastAudioURL = url
         transcribeChunkFiles(
             urls: [url],
+            recordingLength: nil,
             settings: settings,
             coordinator: coordinator,
             applyRetentionAfterward: false
@@ -85,16 +96,34 @@ public final class FullAudioTranscriptionService: ObservableObject {
     }
 
     public func cancelAll() {
+        microphonePermissionTask?.cancel()
+        microphonePermissionTask = nil
         stopEngineCapture()
         chunkWriter?.cleanupAllChunks()
         chunkWriter = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
         isTranscribing = false
+        statusMessage = transcribedText.isEmpty ? "待機中" : "文字起こしの下書きがあります。"
+    }
+
+    func appendTranscription(_ text: String, duration: TimeInterval?) {
+        let validDuration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        if transcribedText.isEmpty {
+            transcribedText = text
+            transcriptDuration = validDuration
+        } else {
+            transcribedText += "\n\n" + text
+            transcriptDuration = transcriptDuration.flatMap { previous in
+                guard previous > 0 else { return nil }
+                return validDuration.map { previous + $0 }
+            }
+        }
     }
 
     private func transcribeChunkFiles(
         urls: [URL],
+        recordingLength: TimeInterval?,
         settings: AppSettings,
         coordinator: ASREngineCoordinator,
         applyRetentionAfterward: Bool
@@ -103,6 +132,7 @@ public final class FullAudioTranscriptionService: ObservableObject {
         errorMessage = nil
         let language = settings.language
         let preferOnDevice = settings.preferOnDevice
+        let strictOnDevice = settings.strictOnDeviceMode
         let allowAppleFallback = settings.autoFallbackToAppleSpeech
         let retentionPolicy = settings.recordingRetentionPolicy
         statusMessage = "音声認識エンジンを準備中..."
@@ -111,7 +141,11 @@ public final class FullAudioTranscriptionService: ObservableObject {
         transcriptionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let resolved = await coordinator.resolveForSession(settings: settings, waitForLocalStartup: true)
+                let resolved: ResolvedASREngine = if strictOnDevice {
+                    .appleSpeech(fallbackNotice: nil)
+                } else {
+                    await coordinator.resolveForSession(settings: settings, waitForLocalStartup: true)
+                }
                 guard !Task.isCancelled else { return }
 
                 var usedTag = resolved.consoleTag
@@ -133,18 +167,29 @@ public final class FullAudioTranscriptionService: ObservableObject {
                         chunkText = try await self.transcribeWithAppleSpeech(
                             fileURL: chunkURL,
                             language: language,
-                            preferOnDevice: preferOnDevice
+                            preferOnDevice: preferOnDevice,
+                            requiresOnDevice: { strictOnDevice || settings.strictOnDeviceMode }
                         )
 
                     case .cohereLocal(let cfg), .cohereAPI(let cfg, _):
                         self.statusMessage = "\(resolved.consoleTag) で全文を文字起こし中\(progressSuffix)..."
+                        if strictOnDevice || settings.strictOnDeviceMode {
+                            throw NSError(
+                                domain: "FullAudioTranscriptionService",
+                                code: 403,
+                                userInfo: [NSLocalizedDescriptionKey: "外部送信を遮断しました。オンデバイス設定で文字起こしをやり直してください。"]
+                            )
+                        }
                         do {
                             let data = try Data(contentsOf: chunkURL)
-                            chunkText = try await self.cohereClient.transcribe(wavData: data, config: cfg)
+                            let recognized = try await self.cohereClient.transcribe(wavData: data, config: cfg)
+                            try Task.checkCancellation()
+                            chunkText = recognized
                             coordinator.reportCohereSuccess()
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
+                            try Task.checkCancellation()
                             coordinator.reportCohereFailure(error.localizedDescription)
                             guard allowAppleFallback else { throw error }
                             coordinator.markRuntimeFallback(reason: "Cohere 失敗のため Apple 純正へフォールバック")
@@ -153,7 +198,8 @@ public final class FullAudioTranscriptionService: ObservableObject {
                             chunkText = try await self.transcribeWithAppleSpeech(
                                 fileURL: chunkURL,
                                 language: language,
-                                preferOnDevice: preferOnDevice
+                                preferOnDevice: preferOnDevice,
+                                requiresOnDevice: { strictOnDevice || settings.strictOnDeviceMode }
                             )
                         }
                     }
@@ -169,11 +215,12 @@ public final class FullAudioTranscriptionService: ObservableObject {
                 if cleaned.isEmpty {
                     self.statusMessage = "音声が検出されませんでした。"
                 } else {
-                    if self.transcribedText.isEmpty {
-                        self.transcribedText = cleaned
-                    } else {
-                        self.transcribedText += "\n\n" + cleaned
+                    var duration = recordingLength
+                    if duration == nil, let url = urls.first {
+                        duration = (try? await AVURLAsset(url: url).load(.duration))?.seconds
                     }
+                    try Task.checkCancellation()
+                    self.appendTranscription(cleaned, duration: duration)
                     self.statusMessage = "文字起こしが完了しました（\(cleaned.count) 文字 / \(usedTag)）"
                 }
 
@@ -193,9 +240,12 @@ public final class FullAudioTranscriptionService: ObservableObject {
     private func transcribeWithAppleSpeech(
         fileURL: URL,
         language: ScriptLanguage,
-        preferOnDevice: Bool
+        preferOnDevice: Bool,
+        requiresOnDevice: () -> Bool
     ) async throws -> String {
+        try Task.checkCancellation()
         let auth = await requestSpeechAuthorization()
+        try Task.checkCancellation()
         guard auth == .authorized else {
             throw NSError(
                 domain: "FullAudioTranscriptionService",
@@ -212,9 +262,18 @@ public final class FullAudioTranscriptionService: ObservableObject {
             )
         }
 
+        let strictOnDevice = requiresOnDevice()
+        if strictOnDevice && !recognizer.supportsOnDeviceRecognition {
+            throw NSError(
+                domain: "FullAudioTranscriptionService",
+                code: 503,
+                userInfo: [NSLocalizedDescriptionKey: SpeechRecognitionService.strictOnDeviceUnavailableMessage]
+            )
+        }
+
         let request = SFSpeechURLRecognitionRequest(url: fileURL)
         request.shouldReportPartialResults = false
-        if preferOnDevice && recognizer.supportsOnDeviceRecognition {
+        if strictOnDevice || (preferOnDevice && recognizer.supportsOnDeviceRecognition) {
             request.requiresOnDeviceRecognition = true
         }
         if #available(macOS 13.0, *) {
@@ -228,32 +287,22 @@ public final class FullAudioTranscriptionService: ObservableObject {
         recognizer: SFSpeechRecognizer,
         request: SFSpeechURLRecognitionRequest
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            recognizer.recognitionTask(with: request) { result, error in
+        try Task.checkCancellation()
+        let results = AsyncThrowingStream<String, Error> { continuation in
+            let task = recognizer.recognitionTask(with: request) { result, error in
                 if let error {
-                    let shouldResume = resumed.withLock { done -> Bool in
-                        if done { return false }
-                        done = true
-                        return true
-                    }
-                    if shouldResume {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                if let result, result.isFinal {
-                    let shouldResume = resumed.withLock { done -> Bool in
-                        if done { return false }
-                        done = true
-                        return true
-                    }
-                    if shouldResume {
-                        continuation.resume(returning: result.bestTranscription.formattedString)
-                    }
+                    continuation.finish(throwing: error)
+                } else if let result, result.isFinal {
+                    continuation.yield(result.bestTranscription.formattedString)
+                    continuation.finish()
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
+        var iterator = results.makeAsyncIterator()
+        let result = try await iterator.next()
+        try Task.checkCancellation()
+        return result ?? ""
     }
 
     private func beginEngineCapture() {

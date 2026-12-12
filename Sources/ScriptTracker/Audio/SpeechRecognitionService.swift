@@ -51,7 +51,7 @@ public final class SpeechRecognitionService: ObservableObject {
     private let slidingAudioBuffer = SlidingAudioWindowBuffer(windowSeconds: 3.2)
     private let cohereClient = CohereTranscribeClient()
 
-    private static let strictOnDeviceUnavailableMessage =
+    static let strictOnDeviceUnavailableMessage =
         "オンデバイス音声認識モデルが未導入のため開始できません。システム設定 > キーボード > 音声入力 でオフラインモデルを有効にするか、矢印キー/Spaceの手動介入モードを使用してください。"
 
     public init() {

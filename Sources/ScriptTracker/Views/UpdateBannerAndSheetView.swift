@@ -43,6 +43,7 @@ public struct UpdateAvailableBannerView: View {
                                 updateManager.isShowingUpdateSheet = true
                             }
                             .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
+                            .workspacePanelTrigger(.update)
 
                             Button("後で") {
                                 onDismissForVersion(info.tagName)
@@ -77,6 +78,7 @@ public struct UpdateAvailableBannerView: View {
                             updateManager.isShowingUpdateSheet = true
                         }
                         .buttonStyle(StudioButtonStyle(.ghost, accent: accentColor, compact: true))
+                        .workspacePanelTrigger(.update)
                     }
                 }
 
@@ -116,6 +118,7 @@ public struct UpdateAvailableBannerView: View {
                                 updateManager.isShowingUpdateSheet = true
                             }
                             .buttonStyle(StudioButtonStyle(.ghost, accent: accentColor, compact: true))
+                            .workspacePanelTrigger(.update)
 
                             Button("後で") {
                                 onDismissForVersion(info.tagName)
@@ -418,6 +421,8 @@ public struct UpdateDetailSheetView: View {
             }
             .buttonStyle(StudioButtonStyle(.secondary, accent: accentColor, compact: true))
             .disabled(isInstalling)
+            .keyboardShortcut(.cancelAction)
+            .panelCloseFocus()
 
             primaryActionButton
         }

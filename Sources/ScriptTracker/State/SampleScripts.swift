@@ -178,19 +178,15 @@ public enum ScriptDocumentIO {
             return nil
         }
 
-        let content: String
-        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
-            content = utf8
-        } else {
-            var detectedEncoding = String.Encoding.utf8
-            guard let fallback = try? String(contentsOf: url, usedEncoding: &detectedEncoding) else {
-                return nil
-            }
-            content = fallback
-        }
-
+        guard let content = try? readScriptFile(at: url) else { return nil }
         let title = url.deletingPathExtension().lastPathComponent
         return (title: title, content: content, filePath: url.path)
+    }
+
+    static func readScriptFile(at url: URL) throws -> String {
+        if let utf8 = try? String(contentsOf: url, encoding: .utf8) { return utf8 }
+        var detectedEncoding = String.Encoding.utf8
+        return try String(contentsOf: url, usedEncoding: &detectedEncoding)
     }
 
     @MainActor

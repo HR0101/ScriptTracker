@@ -26,8 +26,15 @@ public struct QACardItem: Identifiable, Codable, Equatable, Sendable {
 @MainActor
 public final class QACardStore: ObservableObject {
     @Published public private(set) var items: [QACardItem] = []
+    @Published public private(set) var storageError: String?
+    @Published private(set) var canUndoDeletion = false
+    @Published var draftQuestion = ""
+    @Published var draftAnswer = ""
+    @Published var draftTags = ""
 
     private let fileURL: URL
+    private var isReadOnly = false
+    private var lastDeletion: (index: Int, card: QACardItem)?
 
     public init(fileURL: URL? = nil) {
         if let fileURL {
@@ -43,28 +50,43 @@ public final class QACardStore: ObservableObject {
         load()
     }
 
-    public func add(question: String, answer: String, tags: [String] = []) {
+    @discardableResult
+    public func add(question: String, answer: String, tags: [String] = []) -> Bool {
         let trimmedQ = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedA = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedQ.isEmpty else { return }
+        guard !trimmedQ.isEmpty else { return false }
         let cleanedTags = tags
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        items.insert(QACardItem(question: trimmedQ, answer: trimmedA, tags: cleanedTags), at: 0)
-        persist()
+        let card = QACardItem(question: trimmedQ, answer: trimmedA, tags: cleanedTags)
+        return persist([card] + items)
     }
 
     public func update(_ item: QACardItem) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         var updated = item
         updated.updatedAt = Date()
-        items[index] = updated
-        persist()
+        var updatedItems = items
+        updatedItems[index] = updated
+        persist(updatedItems)
     }
 
     public func delete(id: UUID) {
-        items.removeAll { $0.id == id }
-        persist()
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        var updatedItems = items
+        let removed = updatedItems.remove(at: index)
+        guard persist(updatedItems) else { return }
+        lastDeletion = (index, removed)
+        canUndoDeletion = true
+    }
+
+    func undoDeletion() {
+        guard let lastDeletion else { return }
+        var updatedItems = items
+        updatedItems.insert(lastDeletion.card, at: min(lastDeletion.index, updatedItems.count))
+        guard persist(updatedItems) else { return }
+        self.lastDeletion = nil
+        canUndoDeletion = false
     }
 
     public func search(query: String) -> [QACardItem] {
@@ -78,19 +100,35 @@ public final class QACardStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([QACardItem].self, from: data) else {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            items = try JSONDecoder().decode([QACardItem].self, from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             items = Self.defaultCards()
-            return
+        } catch {
+            let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            if underlying?.domain == NSPOSIXErrorDomain, underlying?.code == Int(POSIXErrorCode.ENOTDIR.rawValue) {
+                items = Self.defaultCards()
+                return
+            }
+            isReadOnly = true
+            storageError = "Q&A を読み込めません。元のファイルを確認してからアプリを開き直してください。"
         }
-        items = decoded
     }
 
-    private func persist() {
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(items) {
-            try? data.write(to: fileURL, options: .atomic)
+    @discardableResult
+    private func persist(_ updatedItems: [QACardItem]) -> Bool {
+        guard !isReadOnly else { return false }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(updatedItems)
+            try data.write(to: fileURL, options: .atomic)
+            items = updatedItems
+            storageError = nil
+            return true
+        } catch {
+            storageError = "Q&A を保存できません。保存先を確認して再試行してください。\n\(error.localizedDescription)"
+            return false
         }
     }
 
@@ -125,9 +163,6 @@ public struct QACopilotDrawerView: View {
     @State private var selectedMode: Mode = .structuredDeck
     @State private var searchQuery: String = ""
     @State private var isAddingCard: Bool = false
-    @State private var draftQuestion: String = ""
-    @State private var draftAnswer: String = ""
-    @State private var draftTags: String = ""
 
     public init(
         viewModel: ScriptTrackerViewModel,
@@ -147,7 +182,7 @@ public struct QACopilotDrawerView: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 12) {
-                Image(systemName: "bolt.bubble.fill")
+                Image(systemName: "questionmark.bubble.fill")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(accent)
 
@@ -168,6 +203,7 @@ public struct QACopilotDrawerView: View {
                 Button("閉じる") { onClose() }
                     .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
                     .keyboardShortcut(.cancelAction)
+                    .panelCloseFocus()
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -211,7 +247,7 @@ public struct QACopilotDrawerView: View {
 
             if isAddingCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("想定質問（例: 学習データの規模は？）", text: $draftQuestion)
+                    TextField("想定質問（例: 学習データの規模は？）", text: $store.draftQuestion)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(StudioPalette.inkPrimary)
@@ -219,7 +255,7 @@ public struct QACopilotDrawerView: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(StudioPalette.chassisBase))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.hairline, lineWidth: 1))
 
-                    TextEditor(text: $draftAnswer)
+                    TextEditor(text: $store.draftAnswer)
                         .font(.system(size: 13))
                         .foregroundStyle(StudioPalette.inkPrimary)
                         .scrollContentBackground(.hidden)
@@ -229,7 +265,7 @@ public struct QACopilotDrawerView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.hairline, lineWidth: 1))
 
                     HStack(spacing: 8) {
-                        TextField("タグ（カンマ区切り）", text: $draftTags)
+                        TextField("タグ（カンマ区切り）", text: $store.draftTags)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11.5))
                             .foregroundStyle(StudioPalette.inkSecondary)
@@ -239,15 +275,15 @@ public struct QACopilotDrawerView: View {
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.hairline, lineWidth: 1))
 
                         Button("保存") {
-                            let tags = draftTags.split(separator: ",").map(String.init)
-                            store.add(question: draftQuestion, answer: draftAnswer, tags: tags)
-                            draftQuestion = ""
-                            draftAnswer = ""
-                            draftTags = ""
+                            let tags = store.draftTags.split(separator: ",").map(String.init)
+                            guard store.add(question: store.draftQuestion, answer: store.draftAnswer, tags: tags) else { return }
+                            store.draftQuestion = ""
+                            store.draftAnswer = ""
+                            store.draftTags = ""
                             isAddingCard = false
                         }
                         .buttonStyle(StudioButtonStyle(.primary, accent: accent, compact: true))
-                        .disabled(draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(store.draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -256,6 +292,23 @@ public struct QACopilotDrawerView: View {
             }
 
             StudioDivider(.horizontal, style: .hairline)
+
+            if let error = store.storageError {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(StudioPalette.signalAmber)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+            }
+
+            if store.canUndoDeletion {
+                Button("直前の削除を取り消す") { store.undoDeletion() }
+                    .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+            }
 
             let filtered = store.search(query: searchQuery)
             ScrollView {
@@ -285,6 +338,7 @@ public struct QACopilotDrawerView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .help("このQ&Aカードを削除")
+                                    .accessibilityLabel("Q&A カード「\(card.question)」を削除")
                                 }
 
                                 Text(card.answer)
@@ -316,6 +370,11 @@ public struct QACopilotDrawerView: View {
                 .padding(18)
             }
             .background(StudioPalette.canvasSurface)
+        }
+        .onAppear {
+            if !store.draftQuestion.isEmpty || !store.draftAnswer.isEmpty || !store.draftTags.isEmpty {
+                isAddingCard = true
+            }
         }
     }
 

@@ -7,8 +7,10 @@ public struct VoiceRecorderTranscribeSheet: View {
     @ObservedObject public var settings: AppSettings
     public var onClose: () -> Void
 
-    @StateObject private var service = FullAudioTranscriptionService()
+    @ObservedObject private var service: FullAudioTranscriptionService
     @State private var copied = false
+    @State private var isConfirmingDiscard = false
+    @State private var isConfirmingStop = false
 
     public init(
         viewModel: ScriptTrackerViewModel,
@@ -18,6 +20,7 @@ public struct VoiceRecorderTranscribeSheet: View {
         self.viewModel = viewModel
         self.settings = settings
         self.onClose = onClose
+        self.service = viewModel.voiceTranscription
     }
 
     private var accent: Color { settings.theme.accentColor }
@@ -45,11 +48,21 @@ public struct VoiceRecorderTranscribeSheet: View {
                 Spacer()
 
                 Button("閉じる") {
-                    service.cancelAll()
-                    onClose()
+                    if service.isRecording || service.isTranscribing {
+                        isConfirmingStop = true
+                    } else {
+                        close()
+                    }
                 }
                 .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
                 .keyboardShortcut(.cancelAction)
+                .panelCloseFocus()
+                .confirmationDialog("進行中の録音・文字起こしを中止しますか？", isPresented: $isConfirmingStop, titleVisibility: .visible) {
+                    Button("中止して閉じる", role: .destructive, action: close)
+                    Button("続ける", role: .cancel) {}
+                } message: {
+                    Text("文字起こし済みの下書きは残ります。")
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -145,7 +158,7 @@ public struct VoiceRecorderTranscribeSheet: View {
                 if service.transcribedText.isEmpty {
                     Text("ここに文字起こし結果が表示されます。\n\n• 録音→停止でそのまま全文テキスト化\n• 複数回続けて録音すると下に追記されます\n• 完成したテキストは「新規原稿として取り込む」でそのままプロンプターへ送れます")
                         .font(.system(size: 13.5))
-                        .foregroundStyle(StudioPalette.inkTertiary)
+                        .foregroundStyle(StudioPalette.inkSecondary)
                         .lineSpacing(6)
                         .padding(20)
                         .allowsHitTesting(false)
@@ -166,12 +179,18 @@ public struct VoiceRecorderTranscribeSheet: View {
 
             // MARK: - Action Footer
             HStack(spacing: 8) {
-                Button("クリア") {
-                    service.transcribedText = ""
-                    copied = false
+                Button("下書きを破棄", role: .destructive) {
+                    isConfirmingDiscard = true
                 }
                 .buttonStyle(StudioButtonStyle(.ghost, accent: accent, compact: true))
-                .disabled(service.transcribedText.isEmpty)
+                .disabled(service.transcribedText.isEmpty || service.isRecording || service.isTranscribing)
+                .confirmationDialog("文字起こしの下書きを破棄しますか？", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
+                    Button("破棄", role: .destructive) {
+                        service.transcribedText = ""
+                        copied = false
+                    }
+                    Button("キャンセル", role: .cancel) {}
+                }
 
                 Spacer()
 
@@ -199,25 +218,23 @@ public struct VoiceRecorderTranscribeSheet: View {
                 Button {
                     viewModel.openSpeechCoachReport(
                         transcript: service.transcribedText,
-                        duration: max(service.recordingDuration, 1.0)
+                        duration: service.transcriptDuration ?? 0
                     )
-                    service.cancelAll()
-                    onClose()
+                    close()
                 } label: {
                     Label("スピーチ診断", systemImage: "chart.bar.doc.horizontal")
                 }
                 .buttonStyle(StudioButtonStyle(.secondary, accent: accent, compact: true))
-                .disabled(service.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(service.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || service.isRecording || service.isTranscribing)
 
                 Button {
                     viewModel.createScriptFromTranscript(service.transcribedText)
-                    service.cancelAll()
-                    onClose()
+                    close()
                 } label: {
                     Label("新規原稿として取り込む", systemImage: "arrow.right.doc.on.clipboard")
                 }
                 .buttonStyle(StudioButtonStyle(.primary, accent: accent, compact: true))
-                .disabled(service.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(service.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || service.isRecording || service.isTranscribing)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -226,9 +243,15 @@ public struct VoiceRecorderTranscribeSheet: View {
         .frame(width: 720, height: 560)
         .background(StudioPalette.shellSurface)
         .preferredColorScheme(.dark)
+        .onChange(of: service.transcribedText) { _, _ in copied = false }
         .onDisappear {
             service.cancelAll()
         }
+    }
+
+    private func close() {
+        service.cancelAll()
+        onClose()
     }
 
     private func openAudioFilePanel() {
